@@ -70,9 +70,9 @@ if (missing.length > 0) {
 const given = values.source ?? pin.repository;
 const source = !/^[a-z]+:\/\//.test(given) ? resolve(given) : given;
 await withInterrupts(async (signal) => {
-  await checkoutHost(source, values.ref ?? pin.revision, signal);
+  await checkoutHost(source, values.ref ?? suite?.revision ?? pin.revision, signal);
   const overlay = join(root, '.artifacts', 'lithe-host-overlay.json');
-  const files = await hostTestFiles();
+  const files = suite?.files ?? await hostTestFiles();
   await writeFile(overlay, JSON.stringify({
     Replace: Object.fromEntries(files.map((file) => [join(work, file), join(tests, file)])),
   }));
