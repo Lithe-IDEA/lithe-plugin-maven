@@ -336,8 +336,7 @@ func TestOfficialMavenPluginBuildsAReactor(t *testing.T) {
 
 // TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree installs the Maven Build archive,
 // verifies a Profile enabled by .mvn/maven.config appears checked in the Build tool window,
-// toggles from dev to prod through the real checkbox UI, and checks that model reload,
-// compile and project reopen all honor -P=-dev,prod.
+// switches to prod through the real checkbox UI, then checks the model, compile and reopen.
 func TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree(t *testing.T) {
 	switchMavenProfilesInBuildTree(t, false)
 }
@@ -366,16 +365,27 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 			"  <parent><groupId>demo</groupId><artifactId>reactor</artifactId><version>1.0.0-SNAPSHOT</version></parent>\n" +
 			"  <artifactId>" + name + "</artifactId>\n</project>\n"
 	}
+	localActivation := ""
+	if staged {
+		localActivation = "<activation><activeByDefault>true</activeByDefault></activation>"
+	} else {
+		writePluginFixture(t, root, map[string]string{".mvn/maven.config": "-Plocal\n"})
+	}
+	dependency := func(group, artifact, version string) string {
+		return "<dependencies><dependency><groupId>" + group + "</groupId><artifactId>" + artifact +
+			"</artifactId><version>" + version + "</version></dependency></dependencies>"
+	}
 	writePluginFixture(t, root, map[string]string{
 		"pom.xml": "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n" +
 			"  <groupId>demo</groupId><artifactId>reactor</artifactId><version>1.0.0-SNAPSHOT</version><packaging>pom</packaging>\n" +
 			"  <properties><maven.compiler.release>11</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>\n" +
 			"  <profiles>\n" +
-			"    <profile><id>dev</id><modules><module>dev-mod</module></modules></profile>\n" +
-			"    <profile><id>prod</id><modules><module>prod-mod</module></modules></profile>\n" +
+			"    <profile><id>local</id>" + localActivation + "<modules><module>dev-mod</module></modules>" +
+			dependency("javax.inject", "javax.inject", "1") + "</profile>\n" +
+			"    <profile><id>prod</id><modules><module>prod-mod</module></modules>" +
+			dependency("org.apache.commons", "commons-lang3", "3.20.0") + "</profile>\n" +
 			"  </profiles>\n</project>\n",
-		".mvn/maven.config": "-Pdev\n",
-		"dev-mod/pom.xml":   modulePom("dev-mod"),
+		"dev-mod/pom.xml": modulePom("dev-mod"),
 		"dev-mod/src/main/java/demo/dev/DevOnly.java": "package demo.dev;\npublic final class DevOnly {}\n",
 		"prod-mod/pom.xml": modulePom("prod-mod"),
 		"prod-mod/src/main/java/demo/prod/ProdOk.java": "package demo.prod;\npublic final class ProdOk {}\n",
@@ -388,7 +398,7 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 	h.app.reduceChrome(core.ToggleChrome(itemBuild))
 	instance := awaitBuildModel(t, h, p, "maven", 3*time.Minute)
 	if modelProjectNamed(instance.Model, "dev-mod") == nil || modelProjectNamed(instance.Model, "prod-mod") != nil {
-		t.Fatalf("initial projects = %+v, want the project config to activate dev-mod", instance.Model.Projects)
+		t.Fatalf("expected the local module at startup, projects=%+v defaults=%v active=%+v options=%s", instance.Model.Projects, instance.Model.OptionDefaults, instance.Model.OptionSelection, instance.Options)
 	}
 
 	awaitStateWithin(t, h, 30*time.Second, "the Build tree layout", func() bool {
@@ -418,8 +428,24 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 	}
 
 	generation := p.build.generation
-	toggle("prod")
-	if staged {
+	modelVersion := instance.modelVersion
+	checkDependency := func(instance *buildInstance, want string) {
+		t.Helper()
+		reactor := modelProjectNamed(instance.Model, "reactor")
+		if reactor == nil {
+			t.Fatal("missing reactor in the displayed Maven model")
+		}
+		deps := h.app.dependenciesOf(p, instance, reactor.ID)
+		awaitStateWithin(t, h, 3*time.Minute, "reactor dependency tree", func() bool { return !deps.loading })
+		if deps.failed != "" || len(deps.tree.Dependencies) != 1 || deps.tree.Dependencies[0].Name != want {
+			t.Fatalf("reactor dependencies = %+v, error = %q, want %s", deps.tree.Dependencies, deps.failed, want)
+		}
+	}
+	checkStaged := func(want string) {
+		t.Helper()
+		if p.build.generation != generation || p.build.instances[0].modelVersion != modelVersion {
+			t.Fatal("a checkbox reloaded the Maven model before Refresh")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		docs, err := h.app.readBuildOptionDocuments(ctx, p.root)
@@ -434,25 +460,32 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := string(inputs.Options["maven"]["profiles"]); got != `["prod"]` {
-			t.Fatalf("checking prod stored %s, want only the explicit choice", got)
+		if got := string(inputs.Options["maven"]["profiles"]); got != want {
+			t.Fatalf("saved profile arguments = %s, want %s", got, want)
 		}
 	}
-	toggle("dev")
 	if staged {
-		if p.build.generation != generation {
-			t.Fatal("toggling a profile started detection before Refresh")
-		}
+		toggle("local")
+		checkStaged(`["-local"]`)
+		toggle("prod")
+		checkStaged(`["-local","prod"]`)
+		checkDependency(instance, "javax.inject")
 		// The displayed module still belongs to the old reactor until refreshed.
 		dev := modelProjectNamed(instance.Model, "dev-mod")
 		if output := runBuildTaskToEnd(t, h, p, dev.ID, "validate", 3*time.Minute); !strings.Contains(output, "BUILD SUCCESS") {
 			t.Fatalf("validating the displayed dev-mod before refresh: %s", output)
 		}
 		h.clickNamed(h.app.text.Build.Refresh)
+	} else {
+		toggle("prod")
+		toggle("local")
 	}
 	instance = awaitBuildModel(t, h, p, "maven", 3*time.Minute)
 	if modelProjectNamed(instance.Model, "prod-mod") == nil || modelProjectNamed(instance.Model, "dev-mod") != nil {
 		t.Fatalf("projects after switching to prod = %+v, want prod-mod only", instance.Model.Projects)
+	}
+	if staged {
+		checkDependency(instance, "commons-lang3")
 	}
 
 	output := runBuildTaskToEnd(t, h, p, "", "compile", 5*time.Minute)
@@ -466,7 +499,7 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 		t.Fatalf("inactive dev-mod was compiled: %v", err)
 	}
 
-	// Reopening the workspace keeps -P=-dev,prod on cold start before decodeModel runs.
+	// Reopening the workspace keeps -P=-local,prod on cold start before decodeModel runs.
 	h.app.closeProject()
 	awaitStateWithin(t, h, 30*time.Second, "the closed project", func() bool { return h.app.project == nil })
 	h.open(root)
