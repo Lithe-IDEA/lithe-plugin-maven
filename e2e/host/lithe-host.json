@@ -7,7 +7,7 @@
   },
   "suites": {
     "profiles": {
-      "revision": "4234644cd231557135618856f0b88e573c94cbae",
+      "revision": "99fb53c4e224842f44fa6f21659682cb8e8d5fa6",
       "files": ["desktop/internal/workbench/official_maven_plugin_e2e_test.go"],
       "hostBuildProviders": [1],
       "packages": {
