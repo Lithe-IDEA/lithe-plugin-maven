@@ -7,9 +7,11 @@
   },
   "suites": {
     "profiles": {
-      "hostBuildProviders": [0],
+      "revision": "99fb53c4e224842f44fa6f21659682cb8e8d5fa6",
+      "files": ["desktop/internal/workbench/official_maven_plugin_e2e_test.go"],
+      "hostBuildProviders": [1],
       "packages": {
-        "./internal/workbench": "^TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree$"
+        "./internal/workbench": "^TestOfficialMavenPluginStagesProfilesUntilRefresh$"
       },
       "requiredEnvironment": ["LITHE_TEST_MAVEN_PLUGIN_ARCHIVE"]
     }

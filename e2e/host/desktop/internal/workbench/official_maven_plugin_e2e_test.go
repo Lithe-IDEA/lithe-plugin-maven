@@ -151,7 +151,7 @@ func awaitBuildModel(t *testing.T, h *harness, p *project, buildSystemID string,
 			if candidate.modelError != "" {
 				t.Fatalf("the %s model failed: %s", buildSystemID, candidate.modelError)
 			}
-			if candidate.modelLoaded {
+			if candidate.modelLoaded && !candidate.modelLoading && !p.build.loading && !p.build.reloadPending {
 				p.build.selected = index
 				instance = candidate
 				return true
@@ -339,6 +339,17 @@ func TestOfficialMavenPluginBuildsAReactor(t *testing.T) {
 // toggles from dev to prod through the real checkbox UI, and checks that model reload,
 // compile and project reopen all honor -P=-dev,prod.
 func TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree(t *testing.T) {
+	switchMavenProfilesInBuildTree(t, false)
+}
+
+// The Profile suite pins a host with staged option edits. The legacy full-suite
+// pin still applies changes on each click.
+func TestOfficialMavenPluginStagesProfilesUntilRefresh(t *testing.T) {
+	switchMavenProfilesInBuildTree(t, true)
+}
+
+func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
+	t.Helper()
 	archive := os.Getenv("LITHE_TEST_MAVEN_PLUGIN_ARCHIVE")
 	if archive == "" {
 		t.Skip("set LITHE_TEST_MAVEN_PLUGIN_ARCHIVE to a maven-build-<version>-darwin.zip")
@@ -400,15 +411,46 @@ func TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree(t *testing.T) {
 			"choice": choice,
 		})
 		h.clickNamed(label)
-		awaitStateWithin(t, h, 3*time.Minute, "reload after toggling "+choice, func() bool {
+		awaitStateWithin(t, h, 3*time.Minute, "saved checkbox "+choice, func() bool {
 			return !p.build.optionSaving && p.build.loaded && !p.build.loading && !p.build.reloadPending &&
 				len(p.build.instances) == 1 && p.build.instances[0].modelLoaded && !p.build.instances[0].modelLoading
 		})
 	}
 
+	generation := p.build.generation
 	toggle("prod")
+	if staged {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		docs, err := h.app.readBuildOptionDocuments(ctx, p.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storage, err := core.NewClient().ResolveStoredBuildOptions(ctx, docs.team, docs.local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs, err := buildDetectOptions(storage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(inputs.Options["maven"]["profiles"]); got != `["prod"]` {
+			t.Fatalf("checking prod stored %s, want only the explicit choice", got)
+		}
+	}
 	toggle("dev")
-	instance = &p.build.instances[0]
+	if staged {
+		if p.build.generation != generation {
+			t.Fatal("toggling a profile started detection before Refresh")
+		}
+		// The displayed module still belongs to the old reactor until refreshed.
+		dev := modelProjectNamed(instance.Model, "dev-mod")
+		if output := runBuildTaskToEnd(t, h, p, dev.ID, "validate", 3*time.Minute); !strings.Contains(output, "BUILD SUCCESS") {
+			t.Fatalf("validating the displayed dev-mod before refresh: %s", output)
+		}
+		h.clickNamed(h.app.text.Build.Refresh)
+	}
+	instance = awaitBuildModel(t, h, p, "maven", 3*time.Minute)
 	if modelProjectNamed(instance.Model, "prod-mod") == nil || modelProjectNamed(instance.Model, "dev-mod") != nil {
 		t.Fatalf("projects after switching to prod = %+v, want prod-mod only", instance.Model.Projects)
 	}
@@ -429,7 +471,9 @@ func TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree(t *testing.T) {
 	awaitStateWithin(t, h, 30*time.Second, "the closed project", func() bool { return h.app.project == nil })
 	h.open(root)
 	p = h.app.project
-	h.app.loadBuildSystems(p)
+	if !staged {
+		h.app.loadBuildSystems(p)
+	}
 	reopened := awaitBuildModel(t, h, p, "maven", 3*time.Minute)
 	if modelProjectNamed(reopened.Model, "prod-mod") == nil || modelProjectNamed(reopened.Model, "dev-mod") != nil {
 		t.Fatalf("projects after reopen = %+v, want prod-mod only", reopened.Model.Projects)

@@ -76,6 +76,8 @@ JDT 侧的项目导入归 Java Support 插件维护。
 
 **最近验证**：2026-11-18，macOS arm64，插件 1.0.0 打包产物，`node scripts/test.mjs` 验证了反应堆 `optionValues.profiles`、`optionDefaults.profiles`（`<activeByDefault>`）与 `optionExcludePrefixes.profiles = "-"` 的导出，以及通过 `-P -dev,prod` 切换激活模块和 `-P -dev` 取消全部默认 Profile 后模型按新 Profile 重读且 `optionDefaults` 保持不变。Maven 3.6.3 和 3.9.16 验证了项目配置与打包类型激活基线。Maven 3.9.16 还验证了当前激活集合随这两次切换分别变为 `["prod"]` 和 `[]`，以及 `settings.xml` 激活 `dev` 与命令行选择 `prod` 可以同时生效。固定宿主 `6f31984` 上的 `TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree` 验证项目 Maven 配置的勾选、切换、编译、重开及已安装插件包内容校验；2026-11-14 宿主端到端测试 `TestOfficialMavenPluginBuildsAReactor` 检查了 `app` 对反应堆兄弟模块 `core` 的依赖。完整原生 UI 手工验收与大依赖树仍待执行。
 
+**Windows 桌面验证**（2026-11-30，Maven 3.9.16、JDK 21，配合支持连续编辑的宿主）：从 POM 默认激活 local、settings 激活 nexus 开始，只勾 prod 保存 `["prod"]`，先取消 local 再勾 prod 保存 `["-local","prod"]`。手动刷新后实际激活 nexus、prod，非空依赖树切换，重新打开工作区保持选择。
+
 **验证方法**（macOS）：
 
 1. 在声明了多个 Profile 的项目里切换 Profile，模型和依赖树按所选 Profile 重新读取。

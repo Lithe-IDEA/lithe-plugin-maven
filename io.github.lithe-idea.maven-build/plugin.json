@@ -70,6 +70,7 @@
           "id": "profiles",
           "displayName": "Profiles",
           "kind": "multiSelect",
+          "excludePrefix": "-",
           "choicesFromModel": true,
           "allowCustom": true,
           "presentation": "tree",
