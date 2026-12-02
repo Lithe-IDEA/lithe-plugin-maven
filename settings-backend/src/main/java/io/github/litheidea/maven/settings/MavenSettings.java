@@ -37,6 +37,10 @@ public final class MavenSettings {
 
   public static void main(String[] args) {
     Backend backend = Backend.create("lithe-maven-settings", "development");
+    MavenDirectoryMarks directoryMarks = new MavenDirectoryMarks(backend);
+    backend.onInitialize((params, negotiated) -> directoryMarks.start());
+    backend.onContextsChanged(params -> directoryMarks.contextsChanged());
+    backend.onShutdown(directoryMarks::close);
     backend.function("compiler.settings", (params, context) -> read(params, context, false));
     backend.function("libraries.settings", (params, context) -> read(params, context, true));
     backend.suppressSuccessDiagnostics("libraries.settings");

@@ -2,12 +2,13 @@
 
 为 [Lithe](https://github.com/1lck/Lithe-IDEA) 提供 Maven 项目支持：识别 `pom.xml`，在构建窗口里列出
 模块、生命周期和插件目标，运行任务和测试，查看依赖树。
-这是一个**社区插件**，用插件契约 v0 的声明式构建系统接口（`buildSystems`）实现。插件没有后端进程，
-只有一份 `plugin.json`、新建项目模板和一个 Maven 扩展 jar。
+这是一个**社区插件**，用插件契约 v0 的声明式构建系统接口（`buildSystems`）实现。它包含一份 `plugin.json`、
+新建项目模板、一个 Maven 扩展 jar，以及两个小 Java 进程：构建设置/目录标记后端和运行准备提供者。
 
 > English: Maven support for Lithe through the declarative `buildSystems` contract — project tree, lifecycle and
 > plugin goals, profiles, test runs with JUnit reports, compiler diagnostics and the dependency tree. Lithe runs your
-> own Maven with a small bundled core extension that only reads the reactor; the plugin has no backend process.
+> own Maven with a small bundled core extension that only reads the reactor. Two small Java processes answer native
+> settings and directory marks, and prepare application runs.
 
 > **兼容性**：按插件契约 v0（`schemaVersion: 0`、`pluginAPIVersion: 0`）编写，只能装进新版 Lithe 桌面端
 > （`desktop-v*` 预发布），旧版 macOS Lithe 无法安装。
@@ -17,6 +18,7 @@
 | 功能 | 说明 |
 | --- | --- |
 | 识别项目 | 工作区最外层的 `pom.xml` 是构建根，`<modules>` 组成模块树 |
+| 目录标记 | 项目树里的源代码根、资源根、测试根和 Java 包目录显示对应角色；POM 或源码目录变化后自动更新 |
 | 生命周期 | `clean` `validate` `compile` `test` `package` `verify` `install` `site` `deploy`，可对整个反应堆或单个模块运行（`-pl`） |
 | 插件目标 | 每个模块实际使用的构建插件及其全部目标，按 `Plugins › <前缀>` 分组，运行时使用完整坐标 |
 | 自定义目标 | “Run Maven Goal…” 输入任意目标和参数 |
@@ -67,7 +69,9 @@
 
 运行前的编译由构建提供者执行：它用 Lithe 按上面的顺序解析出的程序；只拿到命令名（例如 `mvn`）时，按 `PATH` 查找，Windows 上再按 `PATHEXT` 补扩展名（`mvn.cmd`），找不到时报 `maven.run.noMaven`。
 
-要求 Maven 3.6.3 或更新版本、Java 8 或更新版本。没有 Maven 的话可以先安装：
+要求 Maven 3.6.3 或更新版本、Java 8 或更新版本。Maven 构建和应用运行使用工具链里的项目 JDK；
+插件自己的设置后端只需要一个普通 JDK 8+，由插件私有的 `io.github.lithe-idea.maven-build:java`
+工具定义按 `JAVA_HOME`、`PATH` 和常见安装位置发现，不要求安装 Java Support。没有 Maven 的话可以先安装：
 
 ```bash
 brew install maven
@@ -88,6 +92,11 @@ brew install maven
 - 准备运行时，扩展在构建结束后把类路径和主类写到 `-Dlithe.runOutput` 指定的临时文件（见「运行应用」），
   构建失败时不写。
 - 没有 Lithe 的属性时扩展什么都不做；插件目录在运行时保持只读。
+
+项目树的目录标记由设置后端发布：它通过宿主的工作区服务读取 POM 和文件列表，把每个模块的 main/test
+source 与 resource 目录标成对应角色，并把源码根下按 Java 包名组织的目录标成 package。标记只保存在当前
+插件会话内存里，不写工作区配置；后端用宿主文件 watch 在 POM、`src` 或已标记目录变化后增量重扫，结果
+作为整组标记原子替换。
 
 读取项目会执行 POM 中声明的 Maven 扩展和插件，首次读取还可能联网下载插件描述，所以这两条命令都声明了
 `executesProjectCode` 和 `mayUseNetwork`，Lithe 会先确认你信任这个工作区。
@@ -133,9 +142,11 @@ Windows 上会使用项目的 `mvnw.cmd`、`MAVEN_HOME\bin\mvn.cmd` 或 `PATH` �
 
 ## 诊断日志
 
-插件没有自己的进程，也不发送 `lithe/log`。Maven 命令由 Lithe 启动，完整输出显示在构建输出里；
-模型和依赖树文档属于工作流数据，不写进日志。排障时使用 Lithe 的日志窗口和诊断导出，
-不要开启输出源码、凭据、环境变量或协议正文的日志。
+插件不实现自己的日志文件或自由文本通道。设置后端与运行准备提供者使用官方 Java SDK 的 `lithe/log`
+结构化诊断：目录标记搜索失败、结果截断、POM 过大或无法解析、宿主调用失败会记录为受控的
+`maven.directoryMarks.*` degraded/recovered 事实；原生设置保存沿用 SDK 的操作成功/失败事实。日志不携带
+POM 内容、源码、凭据、环境变量或协议正文。Maven 命令由 Lithe 启动，完整输出显示在构建输出里；模型和依赖树
+文档属于工作流数据，不写进日志。排障时使用 Lithe 的日志窗口和诊断导出。
 
 ## 开发
 

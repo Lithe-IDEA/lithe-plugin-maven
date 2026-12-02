@@ -4,10 +4,10 @@
   "displayName": "Maven",
   "version": "1.0.4",
   "pluginAPIVersion": 0,
-  "requires": {"buildSystems": 2, "buildProviders": 1, "projectGenerators": 0, "runConfigurationTypes": 0, "beforeLaunchTasks": 0, "settings": 0, "backend": 0, "sourceSettings": 0},
+  "requires": {"buildSystems": 2, "buildProviders": 1, "projectGenerators": 0, "runConfigurationTypes": 0, "beforeLaunchTasks": 0, "settings": 0, "backend": 0, "sourceSettings": 0, "toolDefinitions": 1},
   "vendor": {"id": "io.github.lithe-idea", "displayName": "Lithe Community", "signatureRequirement": "none"},
-  "permissions": ["process.build", "project.generate", "backend.launch", "languageServer.launch", "workspace.metadata"],
-  "activationEvents": ["onBuildSystem:maven"],
+  "permissions": ["process.build", "project.generate", "backend.launch", "languageServer.launch", "workspace.metadata", "workspace.files.read", "workspace.files.watch", "workspace.search", "workspace.directoryMarks"],
+  "activationEvents": ["onBuildSystem:maven", "onWorkspaceOpen"],
   "settings": [
     {
       "id": "mavenExecutable",
@@ -616,8 +616,44 @@
       "openFiles": ["pom.xml"]
     }
   ],
-  "requiresTools": ["java"],
-  "backend": {"launch": {"kind": "runtime", "tool": "java", "minimumVersion": "8", "entry": "lib/lithe-maven-settings.jar", "runtimeArguments": ["-Xms16m", "-Xmx96m"]}},
+  "requiresTools": ["java", "io.github.lithe-idea.maven-build:java"],
+  "toolDefinitions": [
+    {
+      "id": "io.github.lithe-idea.maven-build:java",
+      "displayName": "JDK for Maven backend",
+      "icon": {"host": "plugin"},
+      "category": "runtime",
+      "audience": "plugin",
+      "executableLayouts": [
+        {"path": "bin/java", "platforms": ["macos", "linux"]},
+        {"path": "bin/java.exe", "platforms": ["windows"]}
+      ],
+      "executables": [
+        {"id": "home", "kind": "environment", "variable": "JAVA_HOME", "path": "bin/java", "platforms": ["macos", "linux"]},
+        {"id": "home-windows", "kind": "environment", "variable": "JAVA_HOME", "path": "bin/java.exe", "platforms": ["windows"]},
+        {"id": "shell", "kind": "command", "command": "java"},
+        {"id": "detected", "kind": "toolchain", "scope": "installed"}
+      ],
+      "version": {"arguments": ["-version"], "pattern": "version \"(?:1\\.)?(\\d+(?:\\.\\d+)*)"},
+      "homeLayouts": [
+        {"match": "*.jdk", "home": "Contents/Home", "platforms": ["macos"]},
+        {"match": "*", "home": "."}
+      ],
+      "discovery": [
+        {"root": {"kind": "absolute", "path": "/Library/Java/JavaVirtualMachines"}, "pattern": "*.jdk", "platforms": ["macos"]},
+        {"root": {"kind": "home"}, "pattern": "Library/Java/JavaVirtualMachines/*.jdk", "platforms": ["macos"]},
+        {"root": {"kind": "absolute", "path": "C:\\Program Files\\Java"}, "pattern": "*", "platforms": ["windows"]},
+        {"root": {"kind": "absolute", "path": "C:\\Program Files\\Eclipse Adoptium"}, "pattern": "*", "platforms": ["windows"]},
+        {"root": {"kind": "absolute", "path": "/usr/lib/jvm"}, "pattern": "*", "platforms": ["linux"]},
+        {"root": {"kind": "home"}, "pattern": ".jdks/*", "platforms": ["windows", "linux"]},
+        {"root": {"kind": "home"}, "pattern": ".sdkman/candidates/java/*", "platforms": ["macos", "linux"]}
+      ],
+      "homeVariable": "JAVA_HOME",
+      "commands": ["java"],
+      "launch": ["${executable}", "${runtimeArguments}", "-jar", "${entry}", "${arguments}"]
+    }
+  ],
+  "backend": {"launch": {"kind": "runtime", "tool": "io.github.lithe-idea.maven-build:java", "minimumVersion": "8", "entry": "lib/lithe-maven-settings.jar", "runtimeArguments": ["-Xms16m", "-Xmx96m"]}},
   "settingActions": [{"id": "compiler", "title": "Read compiler settings", "description": "Read actual project settings using the project tool. This can execute project code and download dependencies. Save writes the displayed native configuration files.", "function": "compiler.settings", "sourceEditor": {"editFunction": "compiler.prepareSettings", "buildSystemID": "maven"}, "page": {"compilerID": "maven"}}, {"id": "libraries", "title": "Read local JAR dependencies", "description": "Read actual project settings using the project tool. This can execute project code and download dependencies. Save writes the displayed native configuration files.", "function": "libraries.settings", "sourceEditor": {"editFunction": "compiler.prepareSettings", "buildSystemID": "maven"}, "page": {"buildSystemID": "maven"}}],
   "settingRegions": [
     {

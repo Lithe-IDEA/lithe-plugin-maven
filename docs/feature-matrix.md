@@ -25,6 +25,7 @@ CI 在 Windows x64 上用 `mvn.cmd` 运行声明的模型、依赖和测试命�
 | ID | 能力 | macOS | Windows | 最近验证 |
 | --- | --- | --- | --- | --- |
 | `java-maven-project` | 识别 Maven 项目：构建根、模块树、内容根和任务 | implemented / pending | implemented / pending | 2026-11-14 宿主端到端测试通过（macOS） |
+| `maven-directory-marks` | 项目树中的源代码根、资源根、测试根和 Java 包目录标记 | implemented / pending | implemented / pending | 2026-12-02 真实 Linux 桌面验收通过；Windows 原生验收待执行 |
 | `java-maven-profiles-dependencies` | Profiles 构建选项与依赖树 | implemented / pending | implemented / pending | 2026-11-14 依赖树由宿主端到端测试覆盖（macOS） |
 | `java-maven-project-settings` | Maven 调用设置：Maven 程序、工作区构建选项、`settingRegions` 搜索关键词与中文翻译 | partial / pending | partial / pending | 2026-11-18 `settingRegions`（`build`、`compiler`）、`settings.mavenExecutable`、`sections.Maven` 通过 Core `9dea6aa` 校验与 `scripts/test.mjs`；2026-11-14 Maven executable 由宿主端到端测试覆盖（macOS） |
 | `java-maven-settings-reach-jdt` | Maven 构建选项作用于 Java 语言服务 | missing / not-applicable | missing / not-applicable | — |
@@ -61,7 +62,39 @@ CI 在 Windows x64 上用 `mvn.cmd` 运行声明的模型、依赖和测试命�
 `buildSystems` 并从 0.0.1 重新发布，没有后端，原条目里的 Provider、JDT 链路和运行配置内容不再适用。
 JDT 侧的项目导入归 Java Support 插件维护。
 
+## maven-directory-marks
+
+**能力**：标准 Maven 项目打开后，项目树中的 `src/main/java`、`src/main/resources`、`src/test/java`、
+`src/test/resources` 显示为对应目录角色；源码根下按 Java 包名组织的目录（例如 `com/example/qa`）显示为
+package。POM、源码目录或资源目录变化后，插件后端通过宿主 watch 重新扫描并替换整组会话内标记。
+
+**实现边界**：设置后端读取工作区里的 POM，支持模块自己的 `<sourceDirectory>`、`<testSourceDirectory>`、
+`<resources>`、`<testResources>`、`${basedir}` 别名和直接 `<properties>` 插值；父 POM 继承的非标准目录、
+profile 条件化目录和 Maven 插件生成的 source root 不在这个静态扫描里重复实现。超过宿主搜索或 500 条标记
+上限时按受控诊断降级，不写工作区文件。
+
+**证据**：`settings-backend/.../MavenDirectoryMarks.java`、`plugin.json` 的 `onWorkspaceOpen` 与
+`workspace.directoryMarks` / 工作区文件和搜索权限、插件私有 qualified Java 工具定义、
+`scripts/compiler/test.mjs` 的宿主服务模拟回归。
+
+**依赖的宿主能力**：`onWorkspaceOpen` 后端生命周期、`workspace.metadata`、`workspace.files.read`、
+`workspace.files.watch`、`workspace.search`、`workspace.directoryMarks`，以及 Core 内置 `package`
+角色的项目树呈现；插件私有 `io.github.lithe-idea.maven-build:java` 工具定义让后端不依赖 Java Support。
+
+**最近验证**：2026-12-02，Linux x64。`node scripts/compiler/test.mjs` 通过：真实打包后的设置后端在模拟宿主
+工作区里上报两个模块的 sources/resources/tests/testResources 和 `com/example/qa` package 标记。真实 Linux 开发桌面
+（Core 包含 companion `package` role 修复）复测通过：未安装 Java Support、仅安装本地 Maven 插件包时，标准 Maven 项目
+手动 Reload 后 `src/main/java`、`src/main/resources`、`src/test/java` 与 `com/example/qa` 均显示对应标记，后端日志无
+`definitionUnavailable`、`syncFailed` 或 `markFailed`。Windows 原生验收仍待执行。
+
+**验证方法**（桌面）：
+
+1. 安装本地打包插件，打开含 `src/main/java/com/example/qa`、`src/main/resources`、`src/test/java` 的标准 Maven 项目。
+2. 项目导入并手动 Reload 后，项目树显示三类根目录和 `com/example/qa` 的专用标记。
+3. 修改 POM 或新增/删除源码、资源目录后标记自动更新；关闭插件或工作区后不留下工作区配置写入。
+
 ## java-maven-profiles-dependencies
+
 
 **能力**：构建选项 Profiles 传 `-P=<profiles>`，候选值从反应堆、父 POM 和 `settings.xml` 读取，也可以手动补充；
 随包 Maven 扩展用 Maven 自身的 `ProfileSelector` 计算应用 Lithe 覆盖前的默认 Profile（含 `.mvn/maven.config` 中的启用和禁用、`settings.xml`、条件激活以及 Maven 3.9 的 `packaging` 条件）写入 `optionDefaults.profiles`。当前反应堆实际激活的 Profile 由 Maven 项目模型提供，写入 `optionActiveChoices.profiles`，包括 `settings.xml` 和命令行同时激活的选项。扩展还输出 `optionExcludePrefixes.profiles = "-"`，支持在 Build 工具窗口树、构建选项和运行配置里勾选启用或以 `-<profile>` 显式取消默认激活 Profile；
