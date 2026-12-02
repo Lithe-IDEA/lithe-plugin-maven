@@ -26,6 +26,65 @@ final class MavenDirectoryMarks implements AutoCloseable {
   private static final long HOST_TIMEOUT_SECONDS = 10;
   private static final long DEBOUNCE_MILLISECONDS = 200;
 
+  private static final Set<String> JAVA_KEYWORDS =
+      Collections.unmodifiableSet(
+          new HashSet<>(
+              Arrays.asList(
+                  "abstract",
+                  "assert",
+                  "boolean",
+                  "break",
+                  "byte",
+                  "case",
+                  "catch",
+                  "char",
+                  "class",
+                  "const",
+                  "continue",
+                  "default",
+                  "do",
+                  "double",
+                  "else",
+                  "enum",
+                  "extends",
+                  "final",
+                  "finally",
+                  "float",
+                  "for",
+                  "goto",
+                  "if",
+                  "implements",
+                  "import",
+                  "instanceof",
+                  "int",
+                  "interface",
+                  "long",
+                  "native",
+                  "new",
+                  "package",
+                  "private",
+                  "protected",
+                  "public",
+                  "return",
+                  "short",
+                  "static",
+                  "strictfp",
+                  "super",
+                  "switch",
+                  "synchronized",
+                  "this",
+                  "throw",
+                  "throws",
+                  "transient",
+                  "try",
+                  "void",
+                  "volatile",
+                  "while",
+                  "true",
+                  "false",
+                  "null",
+                  "_")));
+
   private final Backend backend;
   private final ScheduledExecutorService executor;
   private final Object lock = new Object();
@@ -320,8 +379,15 @@ final class MavenDirectoryMarks implements AutoCloseable {
         putRole(roles, path, root.role);
       }
     }
+    List<String> sourceRoots = new ArrayList<>();
+    for (Map.Entry<String, String> entry : roles.entrySet()) {
+      if ("sources".equals(entry.getValue()) || "tests".equals(entry.getValue())) {
+        sourceRoots.add(entry.getKey());
+      }
+    }
+    sourceRoots.sort(Comparator.comparingInt(String::length).reversed());
     List<String> javaFiles;
-    if (roles.isEmpty()) {
+    if (sourceRoots.isEmpty()) {
       javaFiles = Collections.emptyList();
     } else {
       try {
@@ -334,20 +400,20 @@ final class MavenDirectoryMarks implements AutoCloseable {
     }
     for (String javaFile : javaFiles) {
       String directory = parentPath(javaFile);
-      while (!directory.isEmpty()) {
-        String owner = null;
-        for (Map.Entry<String, String> entry : roles.entrySet()) {
-          if (("sources".equals(entry.getValue()) || "tests".equals(entry.getValue()))
-              && directory.startsWith(entry.getKey() + "/")) {
-            owner = entry.getKey();
-            break;
-          }
+      String owner = null;
+      for (String candidate : sourceRoots) {
+        if (directory.startsWith(candidate + "/")) {
+          owner = candidate;
+          break;
         }
-        if (owner == null) break;
-        String name = directory.substring(directory.lastIndexOf('/') + 1);
-        if (!isPackageSegment(name)) break;
-        if (!directory.equals(owner)) putRole(roles, directory, "package");
-        directory = parentPath(directory);
+      }
+      if (owner == null) continue;
+      String relative = directory.substring(owner.length() + 1);
+      String current = owner;
+      for (String segment : relative.split("/")) {
+        if (!isPackageSegment(segment)) break;
+        current = current + "/" + segment;
+        putRole(roles, current, "package");
       }
     }
     scan.roles.putAll(roles);
@@ -437,7 +503,9 @@ final class MavenDirectoryMarks implements AutoCloseable {
   }
 
   static boolean isPackageSegment(String name) {
-    if (name.isEmpty() || !Character.isJavaIdentifierStart(name.codePointAt(0))) return false;
+    if (name.isEmpty() || JAVA_KEYWORDS.contains(name) || !Character.isJavaIdentifierStart(name.codePointAt(0))) {
+      return false;
+    }
     for (int offset = 0; offset < name.length(); ) {
       int point = name.codePointAt(offset);
       if (!Character.isJavaIdentifierPart(point)) return false;
