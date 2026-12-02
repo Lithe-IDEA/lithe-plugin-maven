@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import {createReport} from '../report.mjs';
 import {capture} from './capture.mjs';
-import {mkdtempSync,realpathSync,mkdirSync,writeFileSync,readFileSync,renameSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,readdirSync,realpathSync,mkdirSync,statSync,writeFileSync,readFileSync,renameSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join,resolve,relative} from 'node:path';
+import {join,resolve,relative,sep} from 'node:path';
 import {runTool} from './process.mjs';
 import {createHash} from 'node:crypto';
 import {BackendClient,bounded} from './backend-client.mjs';
@@ -20,14 +20,61 @@ const pom=(body)=>`<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVers
 const file=join(root,'pom.xml');
 writeFileSync(file,pom('<groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>a</module><module>b</module></modules><!-- keep-comment --><properties><privateToken>never-export-this</privateToken></properties><build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version><configuration><release>11</release><compilerArgs><arg>-parameters</arg></compilerArgs></configuration></plugin></plugins></build>'));
 for(const name of ['a','b']) {mkdirSync(join(root,name,'src/main/java'),{recursive:true});writeFileSync(join(root,name,'pom.xml'),pom(`<parent><groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>${name}</artifactId>`));writeFileSync(join(root,name,'src/main/java/Main.java'),'public class Main { public static void main(String[] args) { System.out.print("ok"); } }');}
+for(const name of ['a','b']) {for(const directory of ['src/main/resources','src/test/java','src/test/resources','src/main/java/com/example/qa']) mkdirSync(join(root,name,directory),{recursive:true});writeFileSync(join(root,name,'src/main/java/com/example/qa/Probe.java'),'package com.example.qa; class Probe {}');}
 const digest=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 let client;
 const report=createReport('native-compiler');
 const step=report.step;
+const workspaceContext={contextID:'compiler',generation:1};
+const workspaceReference={contextID:'compiler',generation:1};
+const workspaceRoot={rootID:'r',name:'workspace',path:root};
+function* walkFiles(directory,prefix=''){
+ for(const entry of readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
+  if(entry.name==='target'||entry.name.startsWith('.'))continue;
+  const path=join(directory,entry.name),relativePath=prefix?`${prefix}/${entry.name}`:entry.name;
+  if(entry.isDirectory())yield* walkFiles(path,relativePath);
+  else if(entry.isFile())yield relativePath;
+  }
+}
+const maskMatch=(mask,path)=>{
+ const escaped=mask.replace(/[.+^${}()|[\]\\]/g,'\\$&').replaceAll('*','[^/]*').replaceAll('?','[^/]');
+ return new RegExp(`^${escaped}$`).test(path.split('/').pop())||new RegExp(`^${escaped}$`).test(path);
+};
+const notFound=()=>{const error=new Error('not found');error.rpcCode=-32016;error.data={code:'plugin.host.notFound'};throw error;};
+let directoryMarks;
+let resolveDirectoryMarks;
+const directoryMarksSeen=new Promise(resolve=>{resolveDirectoryMarks=resolve;});
+const workspaceMethods=['lithe/host/workspace/listContexts','lithe/host/workspace/stat','lithe/host/workspace/readFile','lithe/host/workspace/watch','lithe/host/workspace/findFiles','lithe/host/workspace/setDirectoryMarks'];
+const directoryHost={
+ 'lithe/host/getCapabilities':()=>({protocolVersion:0,backendAuthority:'local',services:{workspace:{methods:workspaceMethods,notifications:['lithe/host/workspace/didChangeContexts']}},limits:{pendingHostRequests:16,functionResultBytes:1048576,hostRequestBytes:1048576,hostResultBytes:1048576,errorMessageBytes:1024,errorDetailsBytes:4096,notificationBytes:65536}}),
+ 'lithe/host/workspace/listContexts':()=>({revision:1,contexts:[{...workspaceReference,name:'workspace',authority:{kind:'local'},folders:[workspaceRoot]}]}),
+ 'lithe/host/workspace/getFolders':()=>({folders:[workspaceRoot]}),
+ 'lithe/host/workspace/findFiles':(params)=>{
+  const query=(params.query??'').toLowerCase();
+  const matches=[...walkFiles(root)].filter(path=>(!query||path.toLowerCase().includes(query))&&(!params.fileMask||maskMatch(params.fileMask,path))).slice(0,params.limit??100).map(path=>({rootID:'r',path}));
+  return {matches,nextCursor:null,isTruncated:false,source:'disk'};
+ },
+ 'lithe/host/workspace/stat':(params)=>{
+  const path=join(root,...params.resource.path.split('/'));
+  if(!existsSync(path))notFound();
+  const stat=statSync(path);
+  return {resource:params.resource,kind:stat.isDirectory()?'directory':stat.isFile()?'file':'other',size:stat.size,modifiedMilliseconds:Math.floor(stat.mtimeMs)};
+ },
+ 'lithe/host/workspace/readFile':(params)=>{
+  const path=join(root,...params.resource.path.split('/'));
+  if(!existsSync(path))notFound();
+  const buffer=readFileSync(path);
+  return {resource:params.resource,source:'disk',byteCount:buffer.length,isTruncated:false,identity:{byteCount:buffer.length,modifiedMilliseconds:0},text:buffer.toString('utf8'),encoding:'utf8'};
+ },
+ 'lithe/host/workspace/watch':()=>({subscriptionID:'workspace-watch'}),
+ 'lithe/host/workspace/setDirectoryMarks':(params)=>{directoryMarks=params;resolveDirectoryMarks();return {count:params.marks.length};},
+ 'lithe/host/subscriptions/dispose':()=>null,
+};
 async function model(){const output=join(scratch,'model.json');await command(maven,['-B','-ntp','-q',...mavenSettings,`-Dmaven.ext.class.path=${join(pkg,'lib/lithe-maven-extension.jar')}`,`-Dlithe.modelOutput=${output}`,'pre-clean']);const model=JSON.parse(readFileSync(output));for(const project of model.projects)project.path=relative(root,project.path).replaceAll('\\','/')||'.';return model;}
 try{
- client=new BackendClient({java:process.env.LITHE_TEST_JAVA??'java',jar:join(pkg,'lib/lithe-maven-settings.jar'),args:[],hostRequests:{'lithe/host/workspace/getFolders':()=>({folders:[{rootID:'r',name:'workspace',path:root}]})}});
+ client=new BackendClient({java:process.env.LITHE_TEST_JAVA??'java',jar:join(pkg,'lib/lithe-maven-settings.jar'),args:[],hostRequests:directoryHost});
  await client.initialize(root,{functions:true});
+ await step('Report Maven source, resource, test and package directories to the host',async()=>{await bounded(directoryMarksSeen,'Maven directory marks');const marks=new Map(directoryMarks.marks.map(mark=>[mark.path,mark.role]));for(const name of ['a','b']){assert.equal(marks.get(`${name}/src/main/java`),'sources');assert.equal(marks.get(`${name}/src/main/resources`),'resources');assert.equal(marks.get(`${name}/src/test/java`),'tests');assert.equal(marks.get(`${name}/src/test/resources`),'testResources');assert.equal(marks.get(`${name}/src/main/java/com`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example/qa`),'package');}assert.equal(marks.size,14);assert.equal(directoryMarks.context.contextID,'compiler');});
  let operation=0;
  const invoke=async(functionID,params)=>client.request('lithe/function/invoke',{functionID,operationID:`compiler-${++operation}`,params,context:{contextID:'compiler',generation:1}});
  const read=async(language='zh-CN')=>invoke('compiler.settings',{context:{language,builds:[{root:'.',options:{},tool:{executable:maven},model:await model()}]}});

@@ -150,9 +150,19 @@ export class BackendClient {
         this.diagnostics.push(message.params);
       } else if (message.id !== undefined && message.method !== undefined) {
         const answer = this.hostRequests[message.method];
-        this.#write(answer === undefined
-          ? { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unsupported" } }
-          : { jsonrpc: "2.0", id: message.id, result: answer(message.params) });
+        if (answer === undefined) {
+          this.#write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unsupported" } });
+        } else {
+          try {
+            this.#write({ jsonrpc: "2.0", id: message.id, result: answer(message.params) });
+          } catch (error) {
+            this.#write({ jsonrpc: "2.0", id: message.id, error: {
+              code: error?.rpcCode ?? -32603,
+              message: error?.message ?? "host failure",
+              ...(error?.data === undefined ? {} : { data: error.data }),
+            } });
+          }
+        }
       } else if (message.id !== undefined && message.method === undefined) {
         this.#pending.get(message.id)?.(message);
         this.#pending.delete(message.id);
