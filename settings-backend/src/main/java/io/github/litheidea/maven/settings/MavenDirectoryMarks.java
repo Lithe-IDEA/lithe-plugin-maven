@@ -2,6 +2,7 @@ package io.github.litheidea.maven.settings;
 
 import io.github.litheidea.plugin.sdk.*;
 import java.util.*;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -38,6 +39,7 @@ final class MavenDirectoryMarks implements AutoCloseable {
     final String rootPath;
     Host.Subscription watch;
     List<Map<String, Object>> sent;
+    Set<String> watchPaths = Collections.emptySet();
     final Set<String> degraded = new HashSet<>();
     boolean syncScheduled;
 
@@ -202,6 +204,12 @@ final class MavenDirectoryMarks implements AutoCloseable {
         String marked = MavenSettings.text(mark.get("path"));
         if (path.equals(marked) || path.startsWith(marked + "/") || marked.startsWith(path + "/")) return true;
       }
+      synchronized (lock) {
+        for (String marked : workspace.watchPaths) {
+          if (!marked.isEmpty()
+              && (path.equals(marked) || path.startsWith(marked + "/") || marked.startsWith(path + "/"))) return true;
+        }
+      }
     }
     return false;
   }
@@ -231,6 +239,9 @@ final class MavenDirectoryMarks implements AutoCloseable {
     }
     Scan scan = scan(workspace);
     if (!scan.complete) return;
+    synchronized (lock) {
+      workspace.watchPaths = new HashSet<>(scan.watchPaths);
+    }
     List<Map<String, Object>> marks = new ArrayList<>();
     for (Map.Entry<String, String> entry : scan.roles.entrySet()) {
       Map<String, Object> mark = new LinkedHashMap<>();
@@ -282,13 +293,19 @@ final class MavenDirectoryMarks implements AutoCloseable {
           report(workspace, "maven.directoryMarks.pomTruncated", 1L);
           continue;
         }
+        byte[] bytes;
         Object text = file.get("text");
-        if (!(text instanceof String)) {
+        Object base64 = file.get("base64");
+        if (text instanceof String) {
+          bytes = ((String) text).getBytes(StandardCharsets.UTF_8);
+        } else if (base64 instanceof String) {
+          bytes = Base64.getDecoder().decode((String) base64);
+        } else {
           report(workspace, "maven.directoryMarks.pomInvalid", 1L);
           continue;
         }
         String modulePath = parentPath(pomPath);
-        modules.put(modulePath, Pom.parse((String) text));
+        modules.put(modulePath, Pom.parse(bytes));
       } catch (Throwable error) {
         if (!isExpected(error)) report(workspace, "maven.directoryMarks.pomInvalid", 1L);
       }
@@ -298,7 +315,8 @@ final class MavenDirectoryMarks implements AutoCloseable {
       for (Root root : module.getValue().roots) {
         String path = normalizeWorkspacePath(workspace.rootPath, module.getKey(), root.path);
         if (path == null) continue;
-        if (!directoryExists(workspace, path)) continue;
+        scan.watchPaths.add(path);
+        if (path.isEmpty() || path.length() > 1024 || !directoryExists(workspace, path)) continue;
         putRole(roles, path, root.role);
       }
     }
@@ -419,10 +437,10 @@ final class MavenDirectoryMarks implements AutoCloseable {
   }
 
   static boolean isPackageSegment(String name) {
-    if (name.isEmpty() || !Character.isUnicodeIdentifierStart(name.codePointAt(0))) return false;
+    if (name.isEmpty() || !Character.isJavaIdentifierStart(name.codePointAt(0))) return false;
     for (int offset = 0; offset < name.length(); ) {
       int point = name.codePointAt(offset);
-      if (!Character.isUnicodeIdentifierPart(point)) return false;
+      if (!Character.isJavaIdentifierPart(point)) return false;
       offset += Character.charCount(point);
     }
     return true;
@@ -519,6 +537,7 @@ final class MavenDirectoryMarks implements AutoCloseable {
 
   private static final class Scan {
     final LinkedHashMap<String, String> roles = new LinkedHashMap<>();
+    final Set<String> watchPaths = new LinkedHashSet<>();
     boolean complete = true;
   }
 
@@ -530,8 +549,8 @@ final class MavenDirectoryMarks implements AutoCloseable {
       this.roots = roots;
     }
 
-    static Pom parse(String source) throws Exception {
-      Document document = MavenSettings.parse(source.getBytes("UTF-8"));
+    static Pom parse(byte[] source) throws Exception {
+      Document document = MavenSettings.parse(source);
       Element project = document.getDocumentElement();
       Element build = MavenSettings.child(project, "build");
       Map<String, String> properties = new HashMap<>();
@@ -582,11 +601,29 @@ final class MavenDirectoryMarks implements AutoCloseable {
         String before = result;
         result = result.replace("${basedir}", ".").replace("${project.basedir}", ".").replace("${pom.basedir}", ".");
         for (Map.Entry<String, String> property : properties.entrySet()) {
-          result = result.replace("${" + property.getKey() + "}", property.getValue());
+          result = replaceBounded(result, "${" + property.getKey() + "}", property.getValue());
         }
+        if (result.length() > 4096) throw new IllegalArgumentException("Maven directory expression is too large.");
         if (result.equals(before)) break;
       }
       return result;
+    }
+
+    private static String replaceBounded(String input, String needle, String value) {
+      int index = 0;
+      StringBuilder result = null;
+      while (true) {
+        int at = input.indexOf(needle, index);
+        if (at < 0) break;
+        if (result == null) result = new StringBuilder(Math.min(input.length() + value.length(), 4097));
+        result.append(input, index, at).append(value);
+        if (result.length() > 4096) throw new IllegalArgumentException("Maven directory expression is too large.");
+        index = at + needle.length();
+      }
+      if (result == null) return input;
+      result.append(input, index, input.length());
+      if (result.length() > 4096) throw new IllegalArgumentException("Maven directory expression is too large.");
+      return result.toString();
     }
 
     private static void add(List<Root> roots, String configured, String fallback, String role) {

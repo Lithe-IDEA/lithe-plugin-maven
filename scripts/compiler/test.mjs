@@ -20,7 +20,8 @@ const pom=(body)=>`<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVers
 const file=join(root,'pom.xml');
 writeFileSync(file,pom('<groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>a</module><module>b</module></modules><!-- keep-comment --><properties><privateToken>never-export-this</privateToken></properties><build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version><configuration><release>11</release><compilerArgs><arg>-parameters</arg></compilerArgs></configuration></plugin></plugins></build>'));
 for(const name of ['a','b']) {mkdirSync(join(root,name,'src/main/java'),{recursive:true});writeFileSync(join(root,name,'pom.xml'),pom(`<parent><groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>${name}</artifactId>`));writeFileSync(join(root,name,'src/main/java/Main.java'),'public class Main { public static void main(String[] args) { System.out.print("ok"); } }');}
-for(const name of ['a','b']) {for(const directory of ['src/main/resources','src/test/java','src/test/resources','src/main/java/com/example/qa']) mkdirSync(join(root,name,directory),{recursive:true});writeFileSync(join(root,name,'src/main/java/com/example/qa/Probe.java'),'package com.example.qa; class Probe {}');}
+for(const name of ['a','b']) {for(const directory of ['src/main/resources','src/test/java','src/test/resources','src/main/java/com/example/qa','src/main/java/com/_internal']) mkdirSync(join(root,name,directory),{recursive:true});writeFileSync(join(root,name,'src/main/java/com/example/qa/Probe.java'),'package com.example.qa; class Probe {}');writeFileSync(join(root,name,'src/main/java/com/_internal/Under.java'),'package com._internal; class Under {}');}
+writeFileSync(join(root,'b/pom.xml'),Buffer.concat([Buffer.from([0xff,0xfe]),Buffer.from(readFileSync(join(root,'b/pom.xml'),'utf8'),'utf16le')]));
 const digest=bytes=>'sha256:'+createHash('sha256').update(bytes).digest('hex');
 let client;
 const report=createReport('native-compiler');
@@ -64,7 +65,8 @@ const directoryHost={
   const path=join(root,...params.resource.path.split('/'));
   if(!existsSync(path))notFound();
   const buffer=readFileSync(path);
-  return {resource:params.resource,source:'disk',byteCount:buffer.length,isTruncated:false,identity:{byteCount:buffer.length,modifiedMilliseconds:0},text:buffer.toString('utf8'),encoding:'utf8'};
+  const base={resource:params.resource,source:'disk',byteCount:buffer.length,isTruncated:false,identity:{byteCount:buffer.length,modifiedMilliseconds:0}};
+  try{return {...base,text:new TextDecoder('utf-8',{fatal:true}).decode(buffer),encoding:'utf8'};}catch{return {...base,base64:buffer.toString('base64')};}
  },
  'lithe/host/workspace/watch':()=>({subscriptionID:'workspace-watch'}),
  'lithe/host/workspace/setDirectoryMarks':(params)=>{directoryMarks=params;resolveDirectoryMarks();return {count:params.marks.length};},
@@ -74,7 +76,7 @@ async function model(){const output=join(scratch,'model.json');await command(mav
 try{
  client=new BackendClient({java:process.env.LITHE_TEST_JAVA??'java',jar:join(pkg,'lib/lithe-maven-settings.jar'),args:[],hostRequests:directoryHost});
  await client.initialize(root,{functions:true});
- await step('Report Maven source, resource, test and package directories to the host',async()=>{await bounded(directoryMarksSeen,'Maven directory marks');const marks=new Map(directoryMarks.marks.map(mark=>[mark.path,mark.role]));for(const name of ['a','b']){assert.equal(marks.get(`${name}/src/main/java`),'sources');assert.equal(marks.get(`${name}/src/main/resources`),'resources');assert.equal(marks.get(`${name}/src/test/java`),'tests');assert.equal(marks.get(`${name}/src/test/resources`),'testResources');assert.equal(marks.get(`${name}/src/main/java/com`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example/qa`),'package');}assert.equal(marks.size,14);assert.equal(directoryMarks.context.contextID,'compiler');});
+ await step('Report Maven source, resource, test and package directories to the host',async()=>{await bounded(directoryMarksSeen,'Maven directory marks');const marks=new Map(directoryMarks.marks.map(mark=>[mark.path,mark.role]));for(const name of ['a','b']){assert.equal(marks.get(`${name}/src/main/java`),'sources');assert.equal(marks.get(`${name}/src/main/resources`),'resources');assert.equal(marks.get(`${name}/src/test/java`),'tests');assert.equal(marks.get(`${name}/src/test/resources`),'testResources');assert.equal(marks.get(`${name}/src/main/java/com`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example/qa`),'package');assert.equal(marks.get(`${name}/src/main/java/com/_internal`),'package');}assert.equal(marks.size,16);assert.equal(directoryMarks.context.contextID,'compiler');});
  let operation=0;
  const invoke=async(functionID,params)=>client.request('lithe/function/invoke',{functionID,operationID:`compiler-${++operation}`,params,context:{contextID:'compiler',generation:1}});
  const read=async(language='zh-CN')=>invoke('compiler.settings',{context:{language,builds:[{root:'.',options:{},tool:{executable:maven},model:await model()}]}});
