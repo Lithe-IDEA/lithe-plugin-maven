@@ -44,41 +44,89 @@ const maskMatch=(mask,path)=>{
  return new RegExp(`^${escaped}$`).test(path.split('/').pop())||new RegExp(`^${escaped}$`).test(path);
 };
 const notFound=()=>{const error=new Error('not found');error.rpcCode=-32016;error.data={code:'plugin.host.notFound'};throw error;};
-let directoryMarks;
-let resolveDirectoryMarks;
-const directoryMarksSeen=new Promise(resolve=>{resolveDirectoryMarks=resolve;});
-const workspaceMethods=['lithe/host/workspace/listContexts','lithe/host/workspace/stat','lithe/host/workspace/readFile','lithe/host/workspace/watch','lithe/host/workspace/findFiles','lithe/host/workspace/setDirectoryMarks'];
-const directoryHost={
- 'lithe/host/getCapabilities':()=>({protocolVersion:0,backendAuthority:'local',services:{workspace:{methods:workspaceMethods,notifications:['lithe/host/workspace/didChangeContexts']}},limits:{pendingHostRequests:16,functionResultBytes:1048576,hostRequestBytes:1048576,hostResultBytes:1048576,errorMessageBytes:1024,errorDetailsBytes:4096,notificationBytes:65536}}),
- 'lithe/host/workspace/listContexts':()=>({revision:1,contexts:[{...workspaceReference,name:'workspace',authority:{kind:'local'},folders:[workspaceRoot]}]}),
- 'lithe/host/workspace/getFolders':()=>({folders:[workspaceRoot]}),
- 'lithe/host/workspace/findFiles':(params)=>{
-  const query=(params.query??'').toLowerCase();
-  const matches=[...walkFiles(root)].filter(path=>(!query||path.toLowerCase().includes(query))&&(!params.fileMask||maskMatch(params.fileMask,path))).slice(0,params.limit??100).map(path=>({rootID:'r',path}));
-  return {matches,nextCursor:null,isTruncated:false,source:'disk'};
- },
- 'lithe/host/workspace/stat':(params)=>{
-  const path=join(root,...params.resource.path.split('/'));
-  if(!existsSync(path))notFound();
-  const stat=statSync(path);
-  return {resource:params.resource,kind:stat.isDirectory()?'directory':stat.isFile()?'file':'other',size:stat.size,modifiedMilliseconds:Math.floor(stat.mtimeMs)};
- },
- 'lithe/host/workspace/readFile':(params)=>{
-  const path=join(root,...params.resource.path.split('/'));
-  if(!existsSync(path))notFound();
-  const buffer=readFileSync(path);
-  const base={resource:params.resource,source:'disk',byteCount:buffer.length,isTruncated:false,identity:{byteCount:buffer.length,modifiedMilliseconds:0}};
-  try{return {...base,text:new TextDecoder('utf-8',{fatal:true}).decode(buffer),encoding:'utf8'};}catch{return {...base,base64:buffer.toString('base64')};}
- },
- 'lithe/host/workspace/watch':()=>({subscriptionID:'workspace-watch'}),
- 'lithe/host/workspace/setDirectoryMarks':(params)=>{directoryMarks=params;resolveDirectoryMarks();return {count:params.marks.length};},
- 'lithe/host/subscriptions/dispose':()=>null,
+const assertMarks=(marksResult)=>{
+ const marks=new Map(marksResult.marks.map(mark=>[mark.path,mark.role]));
+ for(const name of ['a','b']){
+  assert.equal(marks.get(`${name}/src/main/java`),'sources');
+  assert.equal(marks.get(`${name}/src/main/resources`),'resources');
+  assert.equal(marks.get(`${name}/src/test/java`),'tests');
+  assert.equal(marks.get(`${name}/src/test/resources`),'testResources');
+  assert.equal(marks.get(`${name}/src/main/java/com`),'package');
+  assert.equal(marks.get(`${name}/src/main/java/com/example`),'package');
+  assert.equal(marks.get(`${name}/src/main/java/com/example/qa`),'package');
+  assert.equal(marks.get(`${name}/src/main/java/com/_internal`),'package');
+ }
+ assert.equal(marks.has('a/src/main/java/not-a-pkg'),false);
+ assert.equal(marks.has('a/src/main/java/not-a-pkg/validpkg'),false);
+ assert.equal(marks.has('a/src/main/java/default'),false);
+ assert.equal(marks.size,16);
+ assert.equal(marksResult.context.contextID,'compiler');
 };
+const hasDirectoryMarkError=(diagnostics)=>diagnostics.some(d=>d.code==='maven.directoryMarks.searchFailed'||d.code==='maven.directoryMarks.syncFailed');
+const createDirectoryHost=({enableReadDirectory=true,failListContextsOnce=false}={})=>{
+ let marks;
+ let resolveMarks;
+ const seen=new Promise(resolve=>{resolveMarks=resolve;});
+ const stats={readDirectoryCalls:0,findFilesCalls:0,listContextsCalls:0};
+ const methods=['lithe/host/workspace/listContexts','lithe/host/workspace/stat','lithe/host/workspace/readFile','lithe/host/workspace/watch','lithe/host/workspace/findFiles','lithe/host/workspace/setDirectoryMarks'];
+ if(enableReadDirectory)methods.push('lithe/host/workspace/readDirectory');
+ const host={
+  'lithe/host/getCapabilities':()=>({protocolVersion:0,backendAuthority:'local',services:{workspace:{methods,notifications:['lithe/host/workspace/didChangeContexts']}},limits:{pendingHostRequests:16,functionResultBytes:1048576,hostRequestBytes:1048576,hostResultBytes:1048576,errorMessageBytes:1024,errorDetailsBytes:4096,notificationBytes:65536}}),
+  'lithe/host/workspace/listContexts':()=>{
+   stats.listContextsCalls++;
+   if(failListContextsOnce&&stats.listContextsCalls===1){const error=new Error('workspace not ready');error.rpcCode=-32016;error.data={code:'plugin.host.unavailable'};throw error;}
+   return {revision:1,contexts:[{...workspaceReference,name:'workspace',authority:{kind:'local'},folders:[workspaceRoot]}]};
+  },
+  'lithe/host/workspace/getFolders':()=>({folders:[workspaceRoot]}),
+  'lithe/host/workspace/readDirectory':(params)=>{
+   stats.readDirectoryCalls++;
+   const rel=params.resource?.path??'';
+   const dir=rel?join(root,...rel.split('/')):root;
+   if(!existsSync(dir))notFound();
+   const all=readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name)).map(entry=>({
+    name:entry.name,
+    resource:{rootID:'r',path:rel?`${rel}/${entry.name}`:entry.name},
+    kind:entry.isDirectory()?'directory':entry.isFile()?'file':'other',
+   }));
+   const offset=params.cursor?Number(params.cursor):0;
+   const limit=Math.min(params.limit??all.length,2);
+   const entries=all.slice(offset,offset+limit);
+   const next=offset+entries.length;
+   return {entries,nextCursor:next<all.length?String(next):null};
+  },
+  'lithe/host/workspace/findFiles':(params)=>{
+   stats.findFilesCalls++;
+   assert.equal(params.resource.path,'','findFiles must use the workspace root resource');
+   const query=(params.query??'').toLowerCase();
+   const matches=[...walkFiles(root)].filter(path=>(!query||path.toLowerCase().includes(query))&&(!params.fileMask||maskMatch(params.fileMask,path))).slice(0,params.limit??100).map(path=>({rootID:'r',path}));
+   return {matches,nextCursor:null,isTruncated:false,source:'disk'};
+  },
+  'lithe/host/workspace/stat':(params)=>{
+   const path=join(root,...params.resource.path.split('/'));
+   if(!existsSync(path))notFound();
+   const stat=statSync(path);
+   return {resource:params.resource,kind:stat.isDirectory()?'directory':stat.isFile()?'file':'other',size:stat.size,modifiedMilliseconds:Math.floor(stat.mtimeMs)};
+  },
+  'lithe/host/workspace/readFile':(params)=>{
+   const path=join(root,...params.resource.path.split('/'));
+   if(!existsSync(path))notFound();
+   const buffer=readFileSync(path);
+   const base={resource:params.resource,source:'disk',byteCount:buffer.length,isTruncated:false,identity:{byteCount:buffer.length,modifiedMilliseconds:0}};
+   try{return {...base,text:new TextDecoder('utf-8',{fatal:true}).decode(buffer),encoding:'utf8'};}catch{return {...base,base64:buffer.toString('base64')};}
+  },
+  'lithe/host/workspace/watch':()=>({subscriptionID:'workspace-watch'}),
+  'lithe/host/workspace/setDirectoryMarks':(params)=>{marks=params;resolveMarks(params);return {count:params.marks.length};},
+  'lithe/host/subscriptions/dispose':()=>null,
+ };
+ return {host,seen,stats,getMarks:()=>marks};
+};
+const primaryMarksHost=createDirectoryHost({enableReadDirectory:true});
+const directoryHost=primaryMarksHost.host;
 async function model(){const output=join(scratch,'model.json');await command(maven,['-B','-ntp','-q',...mavenSettings,`-Dmaven.ext.class.path=${join(pkg,'lib/lithe-maven-extension.jar')}`,`-Dlithe.modelOutput=${output}`,'pre-clean']);const model=JSON.parse(readFileSync(output));for(const project of model.projects)project.path=relative(root,project.path).replaceAll('\\','/')||'.';return model;}
 try{
  client=new BackendClient({java:process.env.LITHE_TEST_JAVA??'java',jar:join(pkg,'lib/lithe-maven-settings.jar'),args:[],hostRequests:directoryHost});
  await client.initialize(root,{functions:true});
- await step('Report Maven source, resource, test and package directories to the host',async()=>{await bounded(directoryMarksSeen,'Maven directory marks');const marks=new Map(directoryMarks.marks.map(mark=>[mark.path,mark.role]));for(const name of ['a','b']){assert.equal(marks.get(`${name}/src/main/java`),'sources');assert.equal(marks.get(`${name}/src/main/resources`),'resources');assert.equal(marks.get(`${name}/src/test/java`),'tests');assert.equal(marks.get(`${name}/src/test/resources`),'testResources');assert.equal(marks.get(`${name}/src/main/java/com`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example`),'package');assert.equal(marks.get(`${name}/src/main/java/com/example/qa`),'package');assert.equal(marks.get(`${name}/src/main/java/com/_internal`),'package');}assert.equal(marks.has('a/src/main/java/not-a-pkg'),false);assert.equal(marks.has('a/src/main/java/not-a-pkg/validpkg'),false);assert.equal(marks.has('a/src/main/java/default'),false);assert.equal(marks.size,16);assert.equal(directoryMarks.context.contextID,'compiler');});
+ await step('Report Maven source, resource, test and package directories via readDirectory',async()=>{await bounded(primaryMarksHost.seen,'Maven directory marks');assertMarks(primaryMarksHost.getMarks());assert.ok(primaryMarksHost.stats.readDirectoryCalls>0,'expected readDirectory traversal');assert.equal(primaryMarksHost.stats.findFilesCalls,0,'unexpected fallback to findFiles');assert.equal(hasDirectoryMarkError(client.diagnostics),false,'unexpected directory mark failure diagnostic');});
  let operation=0;
  const invoke=async(functionID,params)=>client.request('lithe/function/invoke',{functionID,operationID:`compiler-${++operation}`,params,context:{contextID:'compiler',generation:1}});
  const read=async(language='zh-CN')=>invoke('compiler.settings',{context:{language,builds:[{root:'.',options:{},tool:{executable:maven},model:await model()}]}});
@@ -90,6 +138,45 @@ try{
  await step('A changed POM and a removed staging file are rejected without overwriting project content',async()=>{const source=snapshot.sources.find(s=>s.path==='a/pom.xml');const original=readFileSync(join(root,'a/pom.xml'));writeFileSync(join(root,'a/pom.xml'),Buffer.concat([original,Buffer.from('\n<!-- external -->')]));const stage=join(scratch,'conflict.xml');writeFileSync(stage,'');await assert.rejects(invoke('compiler.prepareSettings',{operation:'editSource',sourceID:source.id,revision:source.revision,values:{target:'11'},outputFile:stage}));assert.equal(readFileSync(stage).length,0);assert.match(readFileSync(join(root,'a/pom.xml'),'utf8'),/external/);});
  await step('SDK successes distinguish native saves from read projections',async()=>{assert.equal(client.diagnostics.some(f=>f.operation==='compiler.settings'&&f.kind==='operationFinished'),false);assert.equal(client.diagnostics.some(f=>f.operation==='compiler.prepareSettings'&&f.kind==='operationFinished'),true);assert.equal(JSON.stringify(client.diagnostics).includes('never-export-this'),false);});
  assert.equal(await client.close(),0);client=undefined;
+ await step('Fall back to root findFiles and retry transient listContexts failure',async()=>{
+  const fallbackHost=createDirectoryHost({enableReadDirectory:false,failListContextsOnce:true});
+  let fallbackClient=new BackendClient({java:process.env.LITHE_TEST_JAVA??'java',jar:join(pkg,'lib/lithe-maven-settings.jar'),args:[],hostRequests:fallbackHost.host});
+  try{
+   await fallbackClient.initialize(root,{functions:true});
+   await bounded(fallbackHost.seen,'fallback Maven directory marks');
+   assertMarks(fallbackHost.getMarks());
+   assert.equal(fallbackHost.stats.readDirectoryCalls,0,'readDirectory should not be called when unsupported');
+   assert.ok(fallbackHost.stats.findFilesCalls>=2,'expected root findFiles calls for pom.xml and .java');
+   assert.ok(fallbackHost.stats.listContextsCalls>=2,'expected transient listContexts failure to retry');
+   assert.equal(hasDirectoryMarkError(fallbackClient.diagnostics),false,'unexpected directory mark failure diagnostic');
+   assert.equal(await fallbackClient.close(),0);fallbackClient=undefined;
+  }finally{
+   if(fallbackClient){fallbackClient.kill();await bounded(fallbackClient.exited,'fallback backend cleanup');}
+  }
+ });
+ await step('Deduplicate nested sourceRoots without dropping parent roots',async()=>{
+  const probeDir=join(scratch,'outermost-roots-probe');
+  const probePkg=join(probeDir,'io/github/litheidea/maven/settings');
+  mkdirSync(probePkg,{recursive:true});
+  const probeSource=join(probePkg,'OutermostRootsProbe.java');
+  writeFileSync(probeSource,`package io.github.litheidea.maven.settings;
+import java.util.*;
+public class OutermostRootsProbe {
+  public static void main(String[] args) {
+    assertEq(Arrays.asList("a/src/main/java"), MavenDirectoryMarks.outermostRoots(Arrays.asList("a/src/main/java", "a/src/main/java/generated")));
+    assertEq(Arrays.asList("a/src/main/java"), MavenDirectoryMarks.outermostRoots(Arrays.asList("a/src/main/java/generated", "a/src/main/java")));
+    assertEq(Arrays.asList("a/src/main/java"), MavenDirectoryMarks.outermostRoots(Arrays.asList("a/src/main/java", "a/src/main/java")));
+    assertEq(Arrays.asList("a/src/main/java", "a/src/main/java2"), MavenDirectoryMarks.outermostRoots(Arrays.asList("a/src/main/java", "a/src/main/java2")));
+    assertEq(Arrays.asList("a"), MavenDirectoryMarks.outermostRoots(Arrays.asList("a/b/c", "a/b", "a")));
+  }
+  private static void assertEq(List<String> expected, List<String> actual) {
+    if (!expected.equals(actual)) throw new AssertionError("expected " + expected + " but got " + actual);
+  }
+}`);
+  const settingsJar=join(pkg,'lib/lithe-maven-settings.jar');
+  await command('javac',['--release','8','-cp',settingsJar,'-d',probeDir,probeSource]);
+  await command(process.env.LITHE_TEST_JAVA??'java',['-cp',probeDir+requirePathSeparator()+settingsJar,'io.github.litheidea.maven.settings.OutermostRootsProbe']);
+ });
 }finally{
  if(client){client.kill();await bounded(client.exited,'compiler backend cleanup');}
  report.write();rmSync(scratch,{recursive:true,force:true});

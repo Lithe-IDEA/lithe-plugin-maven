@@ -4,6 +4,7 @@ import io.github.litheidea.plugin.sdk.*;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
+import java.util.function.Predicate;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -164,9 +165,11 @@ final class MavenDirectoryMarks implements AutoCloseable {
     if (closed) return;
     executor.schedule(
         () -> {
+          if (closed) return;
           try {
             syncAll();
           } catch (Throwable error) {
+            if (closed || isCancelled(error)) return;
             if (attempt + 1 < MAX_SYNC_ATTEMPTS) {
               long backoff = Math.min(2000L, RETRY_BASE_MILLISECONDS << attempt);
               scheduleAll(backoff, attempt + 1);
@@ -190,9 +193,11 @@ final class MavenDirectoryMarks implements AutoCloseable {
           synchronized (lock) {
             workspace.syncScheduled = false;
           }
+          if (closed) return;
           try {
             syncWorkspace(workspace);
           } catch (Throwable error) {
+            if (closed || isCancelled(error)) return;
             report(workspace, "maven.directoryMarks.syncFailed", null);
           }
         },
@@ -366,7 +371,9 @@ final class MavenDirectoryMarks implements AutoCloseable {
     try {
       poms = findPomFiles(workspace);
     } catch (Throwable error) {
-      if (!isExpected(error)) report(workspace, "maven.directoryMarks.searchFailed", 1L);
+      if (!isCancelled(error) && !isExpected(error)) {
+        report(workspace, "maven.directoryMarks.searchFailed", 1L);
+      }
       scan.complete = false;
       return scan;
     }
@@ -417,7 +424,15 @@ final class MavenDirectoryMarks implements AutoCloseable {
     if (sourceRoots.isEmpty()) {
       javaFiles = Collections.emptyList();
     } else {
-      javaFiles = findJavaFiles(workspace, sourceRoots);
+      try {
+        javaFiles = findJavaFiles(workspace, sourceRoots);
+      } catch (Throwable error) {
+        if (!isCancelled(error) && !isExpected(error)) {
+          report(workspace, "maven.directoryMarks.searchFailed", 1L);
+        }
+        scan.complete = false;
+        return scan;
+      }
     }
     for (String javaFile : javaFiles) {
       String directory = parentPath(javaFile);
@@ -442,50 +457,45 @@ final class MavenDirectoryMarks implements AutoCloseable {
   }
 
   /**
-   * Package marks only matter under declared source roots. Searching each root
-   * separately keeps host search pages small and avoids a workspace-wide Java
-   * scan that can time out or truncate in large multi-module repositories.
+   * Package marks only matter under declared source roots. When the host exposes
+   * readDirectory, walk only deduplicated outermost source roots so nested roots
+   * are scanned once without violating findFiles's root-only resource contract.
    */
-  private List<String> findJavaFiles(Workspace workspace, List<String> sourceRoots) {
-    List<String> files = new ArrayList<>();
-    Set<String> visited = new HashSet<>();
-    Set<String> searchedRoots = new HashSet<>();
-    boolean failed = false;
-    for (String sourceRoot : sourceRoots) {
-      if (!searchedRoots.add(sourceRoot)) continue;
-      boolean nested = false;
-      for (String other : sourceRoots) {
-        if (!other.equals(sourceRoot)
-            && (other.startsWith(sourceRoot + "/") || sourceRoot.startsWith(other + "/"))) {
-          nested = true;
+  private List<String> findJavaFiles(Workspace workspace, List<String> sourceRoots)
+      throws Exception {
+    if (!supports(READ_DIRECTORY)) {
+      return findFiles(workspace, ".java", "*.java", FIND_FILES_ATTEMPT_SECONDS, FIND_FILES_ATTEMPTS);
+    }
+    try {
+      return findJavaFilesByDirectory(workspace, outermostRoots(sourceRoots));
+    } catch (Throwable error) {
+      if (isCancelled(error) || isExpected(error)) throw error;
+      return findFiles(workspace, ".java", "*.java", FIND_FILES_ATTEMPT_SECONDS, FIND_FILES_ATTEMPTS);
+    }
+  }
+
+  /**
+   * Returns deduplicated roots that have no strict ancestor in {@code sourceRoots}.
+   * Walking only outermost roots avoids redundant traversal while keeping package
+   * attribution based on the deepest declared source root.
+   */
+  static List<String> outermostRoots(List<String> sourceRoots) {
+    Set<String> unique = new LinkedHashSet<>();
+    for (String root : sourceRoots) {
+      if (root != null && !root.isEmpty()) unique.add(root);
+    }
+    List<String> result = new ArrayList<>();
+    for (String root : unique) {
+      boolean hasAncestor = false;
+      for (String other : unique) {
+        if (!other.equals(root) && root.startsWith(other + "/")) {
+          hasAncestor = true;
           break;
         }
       }
-      if (nested) continue;
-      try {
-        for (String path : findFiles(workspace, ".java", "*.java", sourceRoot)) {
-          String full;
-          if (path.equals(sourceRoot) || path.startsWith(sourceRoot + "/")) {
-            full = path;
-          } else {
-            boolean belongsElsewhere = false;
-            for (String other : sourceRoots) {
-              if (path.equals(other) || path.startsWith(other + "/")) {
-                belongsElsewhere = true;
-                break;
-              }
-            }
-            if (belongsElsewhere) continue;
-            full = sourceRoot + "/" + path;
-          }
-          if (visited.add(full)) files.add(full);
-        }
-      } catch (Throwable error) {
-        if (!isExpected(error)) failed = true;
-      }
+      if (!hasAncestor) result.add(root);
     }
-    if (failed && files.isEmpty()) report(workspace, "maven.directoryMarks.searchFailed", 1L);
-    return files;
+    return result;
   }
 
   /**
@@ -496,76 +506,102 @@ final class MavenDirectoryMarks implements AutoCloseable {
    */
   private List<String> findPomFiles(Workspace workspace) throws Exception {
     if (!supports(READ_DIRECTORY)) {
-      return findFiles(workspace, "pom.xml", "pom.xml", "", POM_SEARCH_SECONDS, 1);
+      return findFiles(workspace, "pom.xml", "pom.xml", POM_SEARCH_SECONDS, 1);
     }
     try {
       return findPomsByDirectory(workspace);
     } catch (Throwable error) {
-      if (isExpected(error)) throw error;
-      return findFiles(workspace, "pom.xml", "pom.xml", "", POM_SEARCH_SECONDS, 1);
+      if (isCancelled(error) || isExpected(error)) throw error;
+      return findFiles(workspace, "pom.xml", "pom.xml", POM_SEARCH_SECONDS, 1);
     }
   }
 
   private List<String> findPomsByDirectory(Workspace workspace) throws Exception {
-    List<String> poms = new ArrayList<>();
+    return walkDirectories(workspace, Collections.singletonList(""), "pom.xml"::equals);
+  }
+
+  private List<String> findJavaFilesByDirectory(Workspace workspace, List<String> sourceRoots)
+      throws Exception {
+    return walkDirectories(workspace, sourceRoots, name -> name.endsWith(".java"));
+  }
+
+  private List<String> walkDirectories(
+      Workspace workspace, List<String> startDirectories, Predicate<String> matchFile)
+      throws Exception {
+    List<String> matches = new ArrayList<>();
     Queue<String[]> queue = new ArrayDeque<>();
     Set<String> visited = new HashSet<>();
-    queue.add(new String[] {"", "0"});
+    Set<String> queued = new HashSet<>();
+    for (String start : startDirectories) {
+      if (queued.add(start)) queue.add(new String[] {start, "0"});
+    }
     while (!queue.isEmpty() && visited.size() < MAX_SCAN_DIRECTORIES) {
+      checkNotClosed();
       String[] current = queue.poll();
       String directory = current[0];
       int depth = Integer.parseInt(current[1]);
       if (!visited.add(directory)) continue;
       Object cursor = null;
       do {
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("resource", resource(workspace.rootId, directory));
-        params.put("limit", DIRECTORY_PAGE);
-        if (cursor instanceof String) params.put("cursor", cursor);
-        Map<String, Object> page =
-            backend
-                .host()
-                .workspace()
-                .readDirectory(workspace.reference, params)
-                .get(HOST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        checkNotClosed();
+        Map<String, Object> page = readDirectoryPage(workspace, directory, cursor);
         for (Object value : MavenSettings.list(page.get("entries"))) {
           Map<String, Object> entry = MavenSettings.object(value);
           String name = MavenSettings.text(entry.get("name"));
-          String path = MavenSettings.text(entry.get("path"));
+          String path = entryPath(entry);
           String kind = MavenSettings.text(entry.get("kind"));
           if (name.isEmpty() || path.isEmpty()) continue;
-          if ("pom.xml".equals(name) && "file".equals(kind)) {
-            poms.add(path);
+          if ("file".equals(kind) && matchFile.test(name)) {
+            matches.add(path);
           } else if ("directory".equals(kind)
               && depth < MAX_SCAN_DEPTH
               && !SKIP_DIRECTORIES.contains(name)
-              && !name.startsWith(".")) {
+              && !name.startsWith(".")
+              && queued.add(path)) {
             queue.add(new String[] {path, String.valueOf(depth + 1)});
           }
         }
         cursor = page.get("nextCursor");
-      } while (cursor instanceof String);
+      } while (cursor instanceof String && !((String) cursor).isEmpty());
     }
-    return poms;
+    if (!queue.isEmpty()) {
+      report(workspace, "maven.directoryMarks.searchTruncated", (long) matches.size());
+    }
+    return matches;
   }
 
-  private List<String> findFiles(Workspace workspace, String query, String mask) throws Exception {
-    return findFiles(workspace, query, mask, "");
+  private Map<String, Object> readDirectoryPage(Workspace workspace, String directory, Object cursor)
+      throws Exception {
+    Map<String, Object> params = new LinkedHashMap<>();
+    params.put("resource", resource(workspace.rootId, directory));
+    params.put("limit", DIRECTORY_PAGE);
+    if (cursor instanceof String) params.put("cursor", cursor);
+    return backend
+        .host()
+        .workspace()
+        .readDirectory(workspace.reference, params)
+        .get(HOST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
   }
 
-  private List<String> findFiles(Workspace workspace, String query, String mask, String path) throws Exception {
-    return findFiles(workspace, query, mask, path, FIND_FILES_ATTEMPT_SECONDS, FIND_FILES_ATTEMPTS);
+  private static String entryPath(Map<String, Object> entry) {
+    Object resource = entry.get("resource");
+    if (resource instanceof Map) {
+      String path = MavenSettings.text(MavenSettings.object(resource).get("path"));
+      if (!path.isEmpty()) return path;
+    }
+    return MavenSettings.text(entry.get("path"));
   }
 
   private List<String> findFiles(
-      Workspace workspace, String query, String mask, String path, long perAttemptSeconds, int attempts)
+      Workspace workspace, String query, String mask, long perAttemptSeconds, int attempts)
       throws Exception {
     if (!supports(FIND_FILES)) throw new PluginSdkError("sdk.host.unavailable", "Workspace search is unavailable.");
     List<String> paths = new ArrayList<>();
     Object cursor = null;
     do {
+      checkNotClosed();
       Map<String, Object> params = new LinkedHashMap<>();
-      params.put("resource", resource(workspace.rootId, path));
+      params.put("resource", resource(workspace.rootId, ""));
       params.put("query", query);
       params.put("fileMask", mask);
       params.put("limit", SEARCH_PAGE);
@@ -580,7 +616,7 @@ final class MavenDirectoryMarks implements AutoCloseable {
         report(workspace, "maven.directoryMarks.searchTruncated", (long) paths.size());
       }
       cursor = page.get("nextCursor");
-    } while (cursor instanceof String);
+    } while (cursor instanceof String && !((String) cursor).isEmpty());
     return paths;
   }
 
@@ -592,6 +628,7 @@ final class MavenDirectoryMarks implements AutoCloseable {
   private Map<String, Object> findFilesPage(
       Workspace workspace, Map<String, Object> params, long seconds, int attempts) throws Exception {
     for (int attempt = 0; attempt < attempts; attempt++) {
+      checkNotClosed();
       try {
         return backend
             .host()
@@ -600,6 +637,7 @@ final class MavenDirectoryMarks implements AutoCloseable {
             .get(seconds, TimeUnit.SECONDS);
       } catch (TimeoutException error) {
         if (attempt + 1 >= attempts) throw error;
+        checkNotClosed();
         Thread.sleep(RETRY_BASE_MILLISECONDS);
       }
     }
@@ -701,6 +739,20 @@ final class MavenDirectoryMarks implements AutoCloseable {
       }
     }
     return String.join("/", parts);
+  }
+
+  private void checkNotClosed() {
+    if (closed) throw new CancellationException("Maven directory marks closed");
+  }
+
+  private boolean isCancelled(Throwable error) {
+    if (closed) return true;
+    Throwable current = error;
+    while (current != null) {
+      if (current instanceof CancellationException) return true;
+      current = current.getCause();
+    }
+    return false;
   }
 
   private static boolean isExpected(Throwable error) {
