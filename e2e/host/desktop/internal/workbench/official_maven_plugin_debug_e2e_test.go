@@ -57,7 +57,7 @@ func TestOfficialMavenPluginDebugsASpringBootApplication(t *testing.T) {
 				text = console()
 			}
 			t.Logf("build status %q, debug state %q status %q failure %q, notice %q, debug output:\n%s\nrun console:\n%s",
-				p.build.status, p.debug.state, p.debug.status, p.debug.failure, lastNotice(h), strings.Join(p.debug.output, ""), text)
+				p.build.status, p.debug.state, p.debug.status, p.debug.failure, lastNotice(h), debugConsoleText(p), text)
 		}
 	})
 
@@ -75,20 +75,7 @@ func TestOfficialMavenPluginDebugsASpringBootApplication(t *testing.T) {
 	}
 
 	port := freePort(t)
-	h.app.post(func(a *App) { a.openRunConfigEditor(p, id) })
-	awaitStateWithin(t, h, 30*time.Second, "the run configuration editor", func() bool {
-		return p.runConfigs.editor.open && !p.runConfigs.editor.loading
-	})
-	h.app.post(func(a *App) {
-		e := &p.runConfigs.editor
-		e.runtimeArguments = "-Dshop.name=Lithe"
-		e.arguments = "--server.port=" + strconv.Itoa(port) + " --server.address=127.0.0.1"
-		e.environment = "SHOP_REGION=eu-west"
-		a.saveRunConfigEditor(p)
-	})
-	awaitStateWithin(t, h, 30*time.Second, "the saved run configuration", func() bool {
-		return !p.runConfigs.editor.open && !p.runConfigs.loading && p.runConfigs.configuration(id) != nil
-	})
+	saveShopConfiguration(t, h, p, id, port)
 
 	h.app.post(func(a *App) {
 		a.toggleBreakpointAt(p, source, line)

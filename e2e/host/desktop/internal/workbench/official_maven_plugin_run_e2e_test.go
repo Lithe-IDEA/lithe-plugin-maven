@@ -156,30 +156,16 @@ func TestOfficialMavenPluginRunsASpringBootApplication(t *testing.T) {
 	if configuration.Execution != "service" {
 		t.Fatalf("ShopApplication runs as %q, want service", configuration.Execution)
 	}
-	if notice := p.noRunConfigurationsNotice(h.app.language()); notice != "" {
-		t.Fatalf("a project with a configuration explains that it has none: %q", notice)
+	h.click(center(h.button(itemRunConfig)))
+	if !h.hasPopupItem(configuration.Name) || h.hasPopupItem(h.shared("desktop.title.noRunConfigurations")) {
+		t.Fatal("the title menu reports no configurations for ShopApplication")
 	}
 	id := configuration.ID
+	h.clickNamed(configuration.Name)
 
 	// The editor's Save writes the local layer through Core, as a user does.
 	port := freePort(t)
-	h.app.post(func(a *App) { a.openRunConfigEditor(p, id) })
-	awaitStateWithin(t, h, 30*time.Second, "the run configuration editor", func() bool {
-		return p.runConfigs.editor.open && !p.runConfigs.editor.loading
-	})
-	h.app.post(func(a *App) {
-		e := &p.runConfigs.editor
-		e.runtimeArguments = "-Dshop.name=Lithe"
-		e.arguments = "--server.port=" + strconv.Itoa(port) + " --server.address=127.0.0.1"
-		e.environment = "SHOP_REGION=eu-west"
-		a.saveRunConfigEditor(p)
-	})
-	awaitStateWithin(t, h, 30*time.Second, "the saved run configuration", func() bool {
-		return !p.runConfigs.editor.open && !p.runConfigs.loading && p.runConfigs.configuration(id) != nil
-	})
-	if failure := p.runConfigs.editor.failure; failure != "" {
-		t.Fatalf("saving the run configuration failed: %s", failure)
-	}
+	saveShopConfiguration(t, h, p, id, port)
 
 	var op *buildOperation
 	var startErr error
@@ -255,4 +241,22 @@ func TestOfficialMavenPluginRunsASpringBootApplication(t *testing.T) {
 	awaitStateWithin(t, h, 30*time.Second, "the closed project", func() bool { return h.app.project == nil })
 	h.settle()
 	assertPackageUnchanged(t, installed, before)
+}
+
+func saveShopConfiguration(t *testing.T, h *harness, p *project, id string, port int) {
+	t.Helper()
+	var e *runConfigEditor
+	h.app.post(func(a *App) { e = a.openRunConfigEditor(p, id) })
+	awaitStateWithin(t, h, 30*time.Second, "the run configuration editor", func() bool {
+		return e != nil && e.ready()
+	})
+	h.app.post(func(a *App) {
+		e.runtimeArguments = "-Dshop.name=Lithe"
+		e.arguments = "--server.port=" + strconv.Itoa(port) + " --server.address=127.0.0.1"
+		e.environment = "SHOP_REGION=eu-west"
+	})
+	applyDialog(t, h, p, runConfigDialogOK)
+	if p.runConfigs.dialog.open || p.runConfigs.configuration(id) == nil || e.failure != "" {
+		t.Fatalf("saving the run configuration failed: %s / %s", e.failure, p.runConfigs.dialog.failure)
+	}
 }
