@@ -53,7 +53,7 @@
 
 插件在新建项目窗口提供两个条目：
 
-- **Maven**：生成 Maven Java 项目，可选 Java release（8、11、17、21、25）、示例代码、GroupId 和 ArtifactId。
+- **Maven**：选择项目 JDK（11 或更高版本）后生成 Maven Java 项目，可选不高于该 JDK 的 Java release（8、11、17、21、25）、示例代码、GroupId 和 ArtifactId。
 - **Maven Archetype**：用内置原型或自定义原型，由 `mvn` 生成项目。
 
 模板在 `io.github.lithe-idea.maven-build/templates/java/`。生成的项目需要另装 Java 语言支持插件才有代码智能。

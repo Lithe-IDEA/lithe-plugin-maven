@@ -405,9 +405,64 @@
         }
       ],
       "run": [
-        {"id": "spring-boot", "source": "provider", "fromTargets": {"tags": ["spring-boot"]}, "execution": "service", "debug": {"configurationType": "java"}},
-        {"id": "application", "source": "provider", "fromTargets": {"tags": ["java-application"]}, "debug": {"configurationType": "java"}},
-        {"id": "main", "source": "provider", "entrypoints": true, "debug": {"configurationType": "java"}}
+        {
+          "id": "spring-boot",
+          "source": "provider",
+          "fromTargets": {
+            "tags": [
+              "spring-boot"
+            ]
+          },
+          "execution": "service",
+          "debug": {
+            "configurationType": "java"
+          },
+          "editor": {
+            "displayName": "Spring Boot",
+            "icon": {
+              "path": "icons/spring-boot.svg",
+              "mode": "original"
+            },
+            "environmentFields": [
+              {
+                "variable": "SPRING_PROFILES_ACTIVE",
+                "displayName": "Active profiles"
+              }
+            ],
+            "entrypointTitle": "Main class",
+            "runtimeArgumentsTitle": "VM options"
+          }
+        },
+        {
+          "id": "application",
+          "source": "provider",
+          "fromTargets": {
+            "tags": [
+              "java-application"
+            ]
+          },
+          "debug": {
+            "configurationType": "java"
+          },
+          "editor": {
+            "displayName": "Application",
+            "entrypointTitle": "Main class",
+            "runtimeArgumentsTitle": "VM options"
+          }
+        },
+        {
+          "id": "main",
+          "source": "provider",
+          "entrypoints": true,
+          "debug": {
+            "configurationType": "java"
+          },
+          "editor": {
+            "displayName": "Application",
+            "entrypointTitle": "Main class",
+            "runtimeArgumentsTitle": "VM options"
+          }
+        }
       ]
     }
   ],
@@ -421,7 +476,16 @@
       "icon": {"path": "icons/maven-project.svg", "darkPath": "icons/maven-project_dark.svg", "mode": "original"},
       "fields": [
         {
+          "id": "jdk",
+          "type": "tool",
+          "title": "JDK",
+          "tool": "java",
+          "minimumVersion": "11",
+          "pinAs": "project"
+        },
+        {
           "id": "javaRelease",
+          "maximumVersion": "${field.jdk.major}",
           "type": "enum",
           "title": "Java release",
           "description": "The Java release the project compiles for (maven.compiler.release). The JDK that runs Maven must support it.",

@@ -1,5 +1,74 @@
 {
   "$schema": "https://raw.githubusercontent.com/Lithe-IDEA/Lithe-core-rust/main/shared/plugins/contract/v1/plugin-l10n.schema.json",
+  "buildRunEditors": {
+    "maven": {
+      "spring-boot": {
+        "runtimeArgumentsTitle": "VM 选项",
+        "environmentFields": {
+          "SPRING_PROFILES_ACTIVE": "活动配置文件"
+        },
+        "entrypointTitle": "主类"
+      },
+      "application": {
+        "runtimeArgumentsTitle": "VM 选项",
+        "entrypointTitle": "主类"
+      },
+      "main": {
+        "runtimeArgumentsTitle": "VM 选项",
+        "entrypointTitle": "主类"
+      }
+    }
+  },
+  "projectGenerators": {
+    "maven-java": {
+      "description": "使用 Maven 构建的 Java 项目。",
+      "fields": {
+        "javaRelease": {
+          "title": "Java 版本",
+          "description": "项目编译使用的目标版本（maven.compiler.release）。运行 Maven 的 JDK 必须支持该版本。"
+        },
+        "addSampleCode": {
+          "title": "添加示例代码"
+        },
+        "groupId": {
+          "description": "通常使用组织域名的倒序形式，例如 com.example。"
+        },
+        "artifactId": {
+          "description": "构建生成的制品名称。"
+        }
+      }
+    },
+    "maven-archetype": {
+      "description": "使用 Maven 原型创建项目。",
+      "fields": {
+        "archetype": {
+          "title": "原型",
+          "options": {
+            "custom": {
+              "title": "自定义原型…"
+            }
+          }
+        },
+        "archetypeGroupId": {
+          "title": "原型 GroupId"
+        },
+        "archetypeArtifactId": {
+          "title": "原型 ArtifactId"
+        },
+        "archetypeVersion": {
+          "title": "原型版本",
+          "description": "留空时使用 Maven 在目录中找到的最新版本。",
+          "placeholder": "最新版本"
+        },
+        "version": {
+          "title": "版本"
+        },
+        "packageName": {
+          "title": "包名"
+        }
+      }
+    }
+  },
   "settings": {
     "mavenExecutable": {
       "title": "Maven 程序",

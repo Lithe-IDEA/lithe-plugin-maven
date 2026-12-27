@@ -207,7 +207,7 @@ ArtifactId）；Maven Archetype 用内置或自定义原型，由 `mvn archetype
 
 **最近验证**：2026-11-14，macOS arm64，插件 0.0.1 发布包，宿主 `059d878d4`，`node scripts/e2e-host.mjs`：`TestMavenPluginProjectGeneratesABuildableMavenProject` PASS（0.60s）；设置 `LITHE_INTEGRATION_NETWORK=1` 和 `JAVA_HOME` 后 `TestMavenPluginArchetypeRunsRealMaven` PASS（13.07s，从 Maven Central 下载原型插件并运行真实的 `mvn archetype:generate`）。新建项目窗口的界面没有自动化覆盖。
 
-**验证方法**（macOS）：在新建项目窗口分别用两个条目生成项目，检查表单默认值、生成的文件和打开的文件；
+**验证方法**（macOS）：在新建项目窗口分别用两个条目生成项目，检查项目 JDK 固定、Java release 上限、表单默认值、生成的文件和打开的文件；
 生成的 Maven 项目能直接 `mvn package`；取消或失败时目标目录不留下半成品。
 
 ## Linux 安装包
