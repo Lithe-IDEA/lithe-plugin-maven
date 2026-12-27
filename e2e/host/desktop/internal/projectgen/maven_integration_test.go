@@ -50,6 +50,15 @@ func TestMavenPluginProjectGeneratesABuildableMavenProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(plan.ToolPins) != 1 || plan.ToolPins[0].Home != home || plan.ToolPins[0].PinAs != "project" {
+		t.Fatalf("project JDK selection was not saved: %+v", plan.ToolPins)
+	}
+	input.Values["javaRelease"] = "21"
+	input.Edited = []string{"javaRelease"}
+	invalid, err := kernel.ProjectGeneratorFormOf(ctx, manifest, "maven-java", input)
+	if err != nil || invalid.Valid {
+		t.Fatalf("Java 21 on JDK 17: form = %+v, err = %v", invalid, err)
+	}
 	parent := t.TempDir()
 	result := Run(ctx, Request{Parent: parent, Name: "maven-demo", Plan: plan, Kernel: kernel})
 	if result.Failure != nil {

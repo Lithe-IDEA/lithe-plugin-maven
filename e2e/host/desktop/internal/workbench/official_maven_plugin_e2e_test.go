@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/1lck/Lithe-IDEA/desktop/internal/buildprefs"
 	"github.com/1lck/Lithe-IDEA/desktop/internal/core"
 	"github.com/1lck/Lithe-IDEA/desktop/internal/i18n"
 	"github.com/1lck/Lithe-IDEA/desktop/internal/plugininstall"
@@ -236,7 +237,7 @@ func saveGlobalPluginSettings(t *testing.T, h *harness, instance *buildInstance,
 	if err != nil || !result.Committed {
 		t.Fatalf("save the plugin settings: committed=%v err=%v", result.Committed, err)
 	}
-	h.app.applyPluginSettingsEffects(core.PluginSettingsOwner{PluginID: instance.PluginID, Version: instance.Version}, result.Effects)
+	h.app.applyPluginSettingsEffects(core.PluginSettingsOwner{PluginID: instance.PluginID, Version: instance.Version}, core.SettingsDelivery{Effects: result.Effects})
 }
 
 // TestOfficialMavenPluginBuildsAReactor covers the Maven archive: the user's mvn
@@ -341,13 +342,12 @@ func TestOfficialMavenPluginSwitchesActiveProfilesInBuildTree(t *testing.T) {
 	switchMavenProfilesInBuildTree(t, false)
 }
 
-// The Profile suite pins a host with staged option edits. The legacy full-suite
-// pin still applies changes on each click.
+// Exercise activation from the POM as well as .mvn/maven.config.
 func TestOfficialMavenPluginStagesProfilesUntilRefresh(t *testing.T) {
 	switchMavenProfilesInBuildTree(t, true)
 }
 
-func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
+func switchMavenProfilesInBuildTree(t *testing.T, activeByDefault bool) {
 	t.Helper()
 	archive := os.Getenv("LITHE_TEST_MAVEN_PLUGIN_ARCHIVE")
 	if archive == "" {
@@ -366,7 +366,7 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 			"  <artifactId>" + name + "</artifactId>\n</project>\n"
 	}
 	localActivation := ""
-	if staged {
+	if activeByDefault {
 		localActivation = "<activation><activeByDefault>true</activeByDefault></activation>"
 	} else {
 		writePluginFixture(t, root, map[string]string{".mvn/maven.config": "-Plocal\n"})
@@ -448,11 +448,11 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		docs, err := h.app.readBuildOptionDocuments(ctx, p.root)
+		docs, err := buildprefs.Read(ctx, h.app.buildPrefsStore(), p.root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		storage, err := core.NewClient().ResolveStoredBuildOptions(ctx, docs.team, docs.local)
+		storage, err := core.NewClient().ResolveStoredBuildOptions(ctx, docs.Team, docs.Local)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -464,29 +464,22 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 			t.Fatalf("saved profile arguments = %s, want %s", got, want)
 		}
 	}
-	if staged {
-		toggle("local")
-		checkStaged(`["-local"]`)
-		toggle("prod")
-		checkStaged(`["-local","prod"]`)
-		checkDependency(instance, "javax.inject")
-		// The displayed module still belongs to the old reactor until refreshed.
-		dev := modelProjectNamed(instance.Model, "dev-mod")
-		if output := runBuildTaskToEnd(t, h, p, dev.ID, "validate", 3*time.Minute); !strings.Contains(output, "BUILD SUCCESS") {
-			t.Fatalf("validating the displayed dev-mod before refresh: %s", output)
-		}
-		h.clickNamed(h.app.text.Build.Refresh)
-	} else {
-		toggle("prod")
-		toggle("local")
+	toggle("local")
+	checkStaged(`["-local"]`)
+	toggle("prod")
+	checkStaged(`["-local","prod"]`)
+	checkDependency(instance, "javax.inject")
+	// The displayed module still belongs to the old reactor until refreshed.
+	dev := modelProjectNamed(instance.Model, "dev-mod")
+	if output := runBuildTaskToEnd(t, h, p, dev.ID, "validate", 3*time.Minute); !strings.Contains(output, "BUILD SUCCESS") {
+		t.Fatalf("validating the displayed dev-mod before refresh: %s", output)
 	}
+	h.clickNamed(h.app.text.Build.Refresh)
 	instance = awaitBuildModel(t, h, p, "maven", 3*time.Minute)
 	if modelProjectNamed(instance.Model, "prod-mod") == nil || modelProjectNamed(instance.Model, "dev-mod") != nil {
 		t.Fatalf("projects after switching to prod = %+v, want prod-mod only", instance.Model.Projects)
 	}
-	if staged {
-		checkDependency(instance, "commons-lang3")
-	}
+	checkDependency(instance, "commons-lang3")
 
 	output := runBuildTaskToEnd(t, h, p, "", "compile", 5*time.Minute)
 	if !strings.Contains(output, "BUILD SUCCESS") {
@@ -504,9 +497,6 @@ func switchMavenProfilesInBuildTree(t *testing.T, staged bool) {
 	awaitStateWithin(t, h, 30*time.Second, "the closed project", func() bool { return h.app.project == nil })
 	h.open(root)
 	p = h.app.project
-	if !staged {
-		h.app.loadBuildSystems(p)
-	}
 	reopened := awaitBuildModel(t, h, p, "maven", 3*time.Minute)
 	if modelProjectNamed(reopened.Model, "prod-mod") == nil || modelProjectNamed(reopened.Model, "dev-mod") != nil {
 		t.Fatalf("projects after reopen = %+v, want prod-mod only", reopened.Model.Projects)

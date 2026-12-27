@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/1lck/Lithe-IDEA",
-  "revision": "dfc05a5662f523a043f6bf735d03aa646074422e",
-  "coreRevision": "c967ea26f5ff560f7873183a2a5cab8d284ad724",
+  "revision": "741f46eb8c1fbae2ce9dc115815ad75cf903e8e2",
+  "coreRevision": "272c3e71bfbd5281c6c474302d6801b3de515a00",
   "package": "io.github.lithe-idea.maven-build"
 }

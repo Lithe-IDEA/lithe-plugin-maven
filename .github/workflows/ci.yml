@@ -156,7 +156,7 @@ jobs:
           fi
           version="$(node -p 'require("./io.github.lithe-idea.maven-build/plugin.json").version')"
           export LITHE_TEST_MAVEN_PLUGIN_ARCHIVE="$PWD/.artifacts/profile-host-package/maven-build-$version-windows.zip"
-          node scripts/e2e-host.mjs --suite profiles
+          LITHE_CORE_REVISION=pinned node scripts/e2e-host.mjs --suite profiles
 
   # The Windows archive built above, unpacked the way Lithe installs it (under
   # a path with a space), runs the declared commands through mvn.cmd.
