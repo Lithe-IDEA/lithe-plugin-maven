@@ -77,13 +77,22 @@ func TestOfficialMavenPluginDebugsASpringBootApplication(t *testing.T) {
 	port := freePort(t)
 	saveShopConfiguration(t, h, p, id, port)
 
+	// Open the source before starting Debug. A fresh installation may need
+	// to prepare the language server and its JDK before it can host the adapter.
+	h.app.post(func(a *App) { a.openFile(p, source) })
+	awaitStateWithin(t, h, 5*time.Minute, "Java language server commands", func() bool {
+		h.app.pluginServerMu.Lock()
+		server := h.app.pluginServers["io.github.lithe-idea.java-support"]
+		h.app.pluginServerMu.Unlock()
+		return server != nil && server.project == p && server.isReady() && server.features[featureExecuteCommand]
+	})
 	h.app.post(func(a *App) {
 		a.toggleBreakpointAt(p, source, line)
 		a.chooseTitleConfiguration(p, id)
 		a.titleDebug(p)
 	})
-	awaitStateWithin(t, h, 30*time.Second, "the debugged run", func() bool { return p.build.operation != nil })
-	op := p.build.operation
+	awaitStateWithin(t, h, 30*time.Second, "the debugged run", func() bool { return p.build.runOf(configurationRunKey(id)) != nil })
+	op := p.build.runOf(configurationRunKey(id))
 	console = func() string { return op.session.output.all() }
 	awaitStateWithin(t, h, 5*time.Minute, "the attached debugger", func() bool {
 		session := p.debug.activeSession()
@@ -138,7 +147,7 @@ func TestOfficialMavenPluginDebugsASpringBootApplication(t *testing.T) {
 	// Stop in the Debug window ends the service it attached to.
 	h.app.post(func(a *App) { a.stopDebugByUser(p) })
 	awaitStateWithin(t, h, time.Minute, "the stopped service", func() bool {
-		return p.build.operation == nil && p.debug.activeSession() == nil
+		return p.build.runOf(configurationRunKey(id)) == nil && p.debug.activeSession() == nil
 	})
 	listener, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {

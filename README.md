@@ -236,6 +236,7 @@ node scripts/e2e-host.mjs
 
 - 全量宿主端到端测试需要 `LITHE_TEST_MAVEN_PLUGIN_ARCHIVE` 和 `LITHE_TEST_JAVA_PLUGIN_ARCHIVE`。
   运行计划用 `java` 工具启动应用，这个工具由 Java Support 插件定义，所以运行测试要装上它。
+- 调试测试会先打开 Java 源文件，等待语言服务就绪后再启动应用。使用 Java Support 4.5.1 时，可把 JDK 25 的 `bin` 放在 `PATH` 首位，用 `JDTLS_HOME` 指向已校验的 JDT LS 1.61.0 安装目录，避免首次准备耗时。
 - 运行测试使用本机 `~/.m2` 和 Maven 设置，第一次运行会下载 Spring Boot 3.5 的依赖，项目需要 JDK 17 及以上。
 - 新建项目测试读取 `LITHE_PLUGIN_MAVEN_DIR` 里的 `plugin.json` 和模板，默认是本仓库的 `io.github.lithe-idea.maven-build/`。
 - 原型测试要从 Maven Central 下载原型插件，只在设置了 `LITHE_INTEGRATION_NETWORK=1` 和 `JAVA_HOME` 时运行，否则跳过。

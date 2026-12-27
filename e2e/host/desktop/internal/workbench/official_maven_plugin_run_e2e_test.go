@@ -194,7 +194,7 @@ func TestOfficialMavenPluginRunsASpringBootApplication(t *testing.T) {
 		if err := h.driver.Pump(); err != nil {
 			t.Fatal(err)
 		}
-		if p.build.operation == nil {
+		if p.build.runOf(configurationRunKey(id)) == nil {
 			t.Fatalf("the run ended before the application answered; status=%q output:\n%s", p.build.status, output())
 		}
 		response, err := client.Get(url)
@@ -226,8 +226,8 @@ func TestOfficialMavenPluginRunsASpringBootApplication(t *testing.T) {
 		return true
 	})
 
-	h.app.post(func(a *App) { a.stopBuildOperation(p) })
-	awaitStateWithin(t, h, time.Minute, "the stopped run", func() bool { return p.build.operation == nil })
+	h.app.post(func(a *App) { a.stopOperation(p, op) })
+	awaitStateWithin(t, h, time.Minute, "the stopped run", func() bool { return p.build.runOf(configurationRunKey(id)) == nil })
 	if _, err := client.Get(url); err == nil {
 		t.Fatal("ShopApplication still answers after Stop")
 	}
@@ -246,7 +246,12 @@ func TestOfficialMavenPluginRunsASpringBootApplication(t *testing.T) {
 func saveShopConfiguration(t *testing.T, h *harness, p *project, id string, port int) {
 	t.Helper()
 	var e *runConfigEditor
-	h.app.post(func(a *App) { e = a.openRunConfigEditor(p, id) })
+	h.app.post(func(a *App) {
+		a.openRunConfigDialog(p, id)
+		if draft := p.runConfigs.dialog.drafts[id]; draft != nil {
+			e = draft.editor
+		}
+	})
 	awaitStateWithin(t, h, 30*time.Second, "the run configuration editor", func() bool {
 		return e != nil && e.ready()
 	})
