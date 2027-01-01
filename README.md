@@ -242,6 +242,7 @@ node scripts/e2e-host.mjs
 - 原型测试要从 Maven Central 下载原型插件，只在设置了 `LITHE_INTEGRATION_NETWORK=1` 和 `JAVA_HOME` 时运行，否则跳过。
 
 `node scripts/e2e-host.mjs --suite profiles` 只运行 Profile 用例，只需设置 `LITHE_TEST_MAVEN_PLUGIN_ARCHIVE`。
+CI 在 ARM64 Ubuntu 上打包一次。Linux、Windows 和宿主测试复用同一批 ZIP。
 CI 在固定宿主支持插件所需的 `buildProviders` 版本时，用打包作业的插件包运行此用例。
 
 脚本把固定版本的宿主（只取 `desktop/` 和 `scripts/`）检出到 `.artifacts/lithe-host`，
